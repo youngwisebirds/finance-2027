@@ -1,0 +1,2133 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="월급 배분, 2027 목표 달성률, 월별 결산을 관리하는 개인 재무 대시보드. 입력값은 각자 브라우저에만 저장됩니다.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233182F6'/%3E%3Cpath d='M8 22l5-6 4 3 7-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"><title>2027 전략적 재무 대시보드</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: personal money tool, Toss-like calm fintech
+   IDEA a banking app's home screen: cards, one blue, big numbers
+   PICTURE stacked asset-growth area chart with goal line, live with sliders
+   COLOUR #F2F4F6 ground, white cards, ink #191F28, blue #3182F6, green #12B886, amber #F59F00
+   TYPE Noto Sans KR 800 + Noto Sans KR
+   LAYOUT KPI row, seed strip, chart 2/3 + checklist 1/3, timeline, insights + reverse box; stacks on phone */
+:root{color-scheme:light}
+html,body{background:#F2F4F6;margin:0}
+body{font-family:'Noto Sans KR',system-ui,-apple-system,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+*{min-width:0}
+#boot{padding:48px 16px;text-align:center;color:#8B95A1;font-size:14px}
+</style>
+<script src="https://cdn.tailwindcss.com/3.4.5"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prop-types/15.8.1/prop-types.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/recharts/2.12.7/Recharts.min.js"></script>
+<script>window.react = window.React;</script>
+<script src="https://unpkg.com/lucide-react@0.263.1/dist/umd/lucide-react.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js"></script>
+</head>
+<body>
+<div id="root"><div id="boot">대시보드를 불러오는 중…</div></div>
+<script>
+window.LucideSafe = new Proxy(window.LucideReact || {}, { get: function (t, k) { return t[k] || function () { return null; }; } });
+</script>
+<script type="text/babel" data-presets="react">
+{const { useState, useEffect, useMemo, useRef } = React;
+const {
+  ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
+} = Recharts;
+const {
+  Wallet, Target, TrendingUp, CalendarClock, CheckCircle2, Circle, Download, Upload, RotateCcw,
+  Eraser, LayoutDashboard, Table2, PiggyBank, Lightbulb, AlertTriangle, Sparkles, Plus, Trash2,
+  X, Info, Flag, Copy, ChevronRight, Landmark, Pencil, ClipboardCheck, RefreshCw, MessageSquare, HelpCircle, Lock,
+} = LucideSafe;
+
+/* =========================================================================
+ * 2027 전략적 재무 대시보드
+ * - 단일 React 컴포넌트 (Tailwind CSS + Lucide Icons + Recharts)
+ * - 모든 데이터는 사용자 브라우저 localStorage에 자동 저장
+ * - 시뮬레이션 기준 시점: 2026년 12월 (index 0 = 2026-12)
+ * ========================================================================= */
+
+const STORAGE_KEY = 'strategic-finance-dashboard-2027-v1';
+const ONBOARD_KEY = 'strategic-finance-dashboard-2027-onboarded';
+const BASE_YEAR = 2026;
+const BASE_MONTH = 12;
+const CHART_END_IDX = 37; // 2030-01
+const CHECK_MONTHS = 13; // 2026-12 ~ 2027-12
+const SEARCH_MONTHS = 361; // 목표 도달 시점 탐색 범위 (30년)
+const TAX = 0.154; // 이자소득세 15.4%
+
+const CATS = {
+  saving: { label: '저축', color: '#3182F6', soft: 'bg-blue-50', text: 'text-blue-600', ring: 'ring-blue-100' },
+  invest: { label: '투자', color: '#12B886', soft: 'bg-emerald-50', text: 'text-emerald-600', ring: 'ring-emerald-100' },
+  expense: { label: '지출', color: '#F04452', soft: 'bg-rose-50', text: 'text-rose-500', ring: 'ring-rose-100' },
+};
+const CAT_ORDER = ['saving', 'invest', 'expense'];
+const POOL_COLOR = '#F59F00';
+const DEPOSIT_COLOR = '#8B95A1';
+const ACTUAL_COLOR = '#7048E8'; // 실제 기록 자산 (실선)
+const PLAN_COLOR = '#4E5968'; // 계획 목표 자산 (점선)
+
+// 월별 결산 트래커: 2027-01 ~ 2027-12, 매월 월급날(기본 25일, 사용자 설정) 기준
+const TRACK_MONTHS = Array.from({ length: 12 }, (_, i) => `2027-${String(i + 1).padStart(2, '0')}`);
+const nextTrackMonth = (key) => {
+  const i = TRACK_MONTHS.indexOf(key);
+  return i >= 0 && i < TRACK_MONTHS.length - 1 ? TRACK_MONTHS[i + 1] : null;
+};
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+// 월급날이 그 달 말일보다 크면(예: 31일 → 2월) 말일로 맞춤
+const payDayLabel = (key, payDay) => {
+  const [y, m] = key.split('-').map(Number);
+  const last = new Date(y, m, 0).getDate();
+  const day = Math.min(payDay, last);
+  const d = new Date(y, m - 1, day);
+  return `${y}.${String(m).padStart(2, '0')}.${String(day).padStart(2, '0')} (${WEEKDAYS[d.getDay()]})`;
+};
+const TASK_STATUS = [
+  { key: 'todo', label: '미완료', on: 'bg-gray-700 text-white', off: 'text-gray-500 hover:bg-gray-100' },
+  { key: 'done', label: '완료', on: 'bg-[#3182F6] text-white', off: 'text-gray-500 hover:bg-blue-50' },
+  { key: 'carry', label: '이월', on: 'bg-amber-500 text-white', off: 'text-gray-500 hover:bg-amber-50' },
+];
+const rateBadge = (rate) => {
+  if (rate === null) return 'bg-gray-100 text-gray-400';
+  if (rate >= 100) return 'bg-emerald-50 text-emerald-600';
+  if (rate >= 95) return 'bg-amber-50 text-amber-600';
+  return 'bg-rose-50 text-rose-600';
+};
+const normalizeTracker = (raw) => {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  Object.entries(raw).forEach(([key, r]) => {
+    if (!TRACK_MONTHS.includes(key) || !r || typeof r !== 'object') return;
+    out[key] = {
+      target: r.target === null || r.target === undefined || r.target === '' ? null : toNum(r.target),
+      actual: r.actual === null || r.actual === undefined || r.actual === '' ? null : toNum(r.actual),
+      memo: typeof r.memo === 'string' ? r.memo : '',
+      rebased: !!r.rebased,
+      tasks: Array.isArray(r.tasks)
+        ? r.tasks.filter((t) => t && typeof t === 'object').map((t) => ({
+          id: t.id ? String(t.id) : uid(),
+          text: typeof t.text === 'string' ? t.text : '',
+          status: ['todo', 'done', 'carry'].includes(t.status) ? t.status : 'todo',
+          ...(t.fromId ? { fromId: String(t.fromId) } : {}),
+        }))
+        : [],
+    };
+  });
+  return out;
+};
+
+const PRODUCT_TYPES = {
+  saving: ['정부장려금형(청년희망적금)', '매칭형(원금2배)', '일반적금', '예치/CMA'],
+  invest: ['투자상품'],
+  expense: ['지출'],
+};
+
+/* ---------------------------- 포맷 & 날짜 유틸 ---------------------------- */
+const toNum = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const num = (n) => Math.round(toNum(n)).toLocaleString('ko-KR');
+const won = (n) => `${num(n)}원`;
+const man = (n) => `${Math.round(toNum(n) / 10000).toLocaleString('ko-KR')}만 원`;
+const shortWon = (n) => {
+  const v = toNum(n);
+  if (Math.abs(v) >= 1e8) return `${(v / 1e8).toFixed(1).replace(/\.0$/, '')}억`;
+  return `${Math.round(v / 1e4).toLocaleString('ko-KR')}만`;
+};
+const pct1 = (n) => `${(Math.round(toNum(n) * 10) / 10).toLocaleString('ko-KR')}%`;
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+const BASE_ABS = BASE_YEAR * 12 + (BASE_MONTH - 1);
+const idxToKey = (i) => {
+  const t = BASE_ABS + i;
+  const y = Math.floor(t / 12);
+  const m = (t % 12) + 1;
+  return `${y}-${String(m).padStart(2, '0')}`;
+};
+const keyToIdx = (key) => {
+  if (!key || typeof key !== 'string') return null;
+  const [y, m] = key.split('-').map(Number);
+  if (!y || !m) return null;
+  return y * 12 + (m - 1) - BASE_ABS;
+};
+const idxLabel = (i) => {
+  const [y, m] = idxToKey(i).split('-');
+  return `${y}년 ${Number(m)}월`;
+};
+const idxShort = (i) => {
+  const [y, m] = idxToKey(i).split('-');
+  return `${y.slice(2)}.${m}`;
+};
+const maturityIdx = (item) => (item.maturity ? keyToIdx(String(item.maturity).slice(0, 7)) : null);
+const hasActiveMaturity = (item) => {
+  const M = maturityIdx(item);
+  return item.category === 'saving' && M !== null && M > 0;
+};
+const ptype = (item) => String(item.productType || '');
+const isSubsidy = (item) => ptype(item).startsWith('정부장려금형');
+const isMatching = (item) => ptype(item).startsWith('매칭형');
+const isTaxFree = (item) => isSubsidy(item) || isMatching(item);
+const formatDate = (d) => (d ? String(d).replace(/-/g, '.') : '없음(지속)');
+const daysUntil = (dateStr) => {
+  if (!dateStr) return null;
+  const target = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(target.getTime())) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((target - today) / 86400000);
+};
+
+/* ------------------------------- 초기 데이터 ------------------------------- */
+// 배포용: 개인 데이터 없이 빈 템플릿으로 시작 (각 사용자의 값은 그 사람 브라우저에만 저장)
+const DEFAULT_GOAL = 200000000; // 기본 목표 금액 2억 원
+const DEFAULT_PAYDAY = 25; // 기본 월급날(결산 기준일)
+
+const blankItem = (category) => ({
+  id: uid(),
+  category,
+  name: '',
+  amount: 0,
+  weight: 0,
+  seed: 0,
+  route: '',
+  maturity: '',
+  productType: PRODUCT_TYPES[category][category === 'saving' ? 2 : 0],
+  rate: category === 'expense' ? 0 : category === 'invest' ? 7 : 3,
+  extra: 0,
+  note: '',
+});
+
+const emptyState = () => ({
+  version: 1,
+  goalAmount: DEFAULT_GOAL,
+  goalMonth: '2027-12',
+  payDay: DEFAULT_PAYDAY,
+  salary: 0,
+  salaryBank: '',
+  bonus: 0,
+  cashSeed: 0, // 특정 통장에 묶이지 않은 기존 보유 현금/비상금
+  depositSeed: 0, // 임대 보증금 (이자 없이 고정 자산으로 계산)
+  reinvestRate: 2.5,
+  catTargets: { saving: 30, invest: 30, expense: 40 },
+  items: [
+    { ...blankItem('saving'), name: '적금' },
+    { ...blankItem('invest'), name: 'ETF' },
+    { ...blankItem('expense'), name: '생활비' },
+  ],
+  checks: {},
+  // 월별 결산 & 행동 트래커: { 'YYYY-MM': { target(null=자동), actual, memo, rebased, tasks:[{id,text,status,fromId?}] } }
+  tracker: {},
+});
+
+const clampPayDay = (v) => Math.min(31, Math.max(1, Math.round(toNum(v)) || DEFAULT_PAYDAY));
+
+const normalizeState = (raw) => {
+  const base = emptyState();
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) throw new Error('올바른 백업 파일이 아닙니다.');
+  const items = raw.items
+    .filter((i) => i && CAT_ORDER.includes(i.category))
+    .map((i) => ({
+      ...blankItem(i.category),
+      ...i,
+      id: i.id ? String(i.id) : uid(),
+      amount: toNum(i.amount),
+      seed: toNum(i.seed), // 항목별 현재 시드머니(기초 누적액)
+    }));
+  return {
+    ...base,
+    ...raw,
+    cashSeed: toNum(raw.cashSeed),
+    depositSeed: toNum(raw.depositSeed),
+    payDay: clampPayDay(raw.payDay === undefined ? DEFAULT_PAYDAY : raw.payDay),
+    tracker: normalizeTracker(raw.tracker),
+    catTargets: { ...base.catTargets, ...(raw.catTargets || {}) },
+    checks: raw.checks && typeof raw.checks === 'object' ? raw.checks : {},
+    items,
+  };
+};
+
+const loadStored = () => {
+  try {
+    const txt = window.localStorage.getItem(STORAGE_KEY);
+    if (!txt) return null;
+    return normalizeState(JSON.parse(txt));
+  } catch (e) {
+    return null;
+  }
+};
+
+/* ----------------------------- 금융 계산 로직 ----------------------------- */
+// 만기형 적금 수령액 (적금 단리: 매월 납입분이 남은 기간만큼 이자 발생)
+function savingPayout(item, M) {
+  const r = toNum(item.rate) / 100;
+  const seed = toNum(item.seed);
+  const a = toNum(item.amount);
+  const principal = seed + a * M;
+  const interestGross = (seed * r * M) / 12 + ((a * r) / 12) * (M * (M + 1)) / 2;
+  const tax = isTaxFree(item) ? 0 : TAX;
+  const interest = interestGross * (1 - tax);
+  const extraPct = toNum(item.extra) / 100;
+  const matching = isMatching(item) ? principal * extraPct : 0;
+  const subsidy = isSubsidy(item) ? principal * extraPct : 0;
+  const total = principal + interest + matching + subsidy;
+  // 일반 과세 적금으로 환산한 연 금리 (세전)
+  const weightedYears = (seed * M + (a * (M * (M + 1))) / 2) / 12;
+  const equivRate = weightedYears > 0 ? ((interest + matching + subsidy) / (weightedYears * (1 - TAX))) * 100 : 0;
+  return { principal, interest, interestGross, matching, subsidy, total, months: M, equivRate };
+}
+
+// 월별 자산 시뮬레이션 (index 0 = 2026-12 납입 직후)
+function simulate(state, months) {
+  const rr = ((toNum(state.reinvestRate) / 100) * (1 - TAX)) / 12;
+  const bonus = toNum(state.bonus);
+  const items = state.items.filter((i) => i.category !== 'expense');
+  const bal = {};
+  items.forEach((i) => { bal[i.id] = toNum(i.seed); });
+  let pool = toNum(state.cashSeed); // 기존 보유 현금/비상금은 예치 금리로 운용
+  const deposit = toNum(state.depositSeed); // 보증금은 변동 없는 고정 자산
+  const out = [];
+  for (let m = 0; m < months; m++) {
+    pool *= 1 + rr;
+    if (bonus > 0 && idxToKey(m).endsWith('-12')) pool += bonus;
+    let saving = 0;
+    let invest = 0;
+    items.forEach((it) => {
+      const a = toNum(it.amount);
+      const r = toNum(it.rate) / 100;
+      const seed = toNum(it.seed);
+      if (it.category === 'invest') {
+        bal[it.id] = bal[it.id] * (1 + r / 12) + a;
+        invest += bal[it.id];
+        return;
+      }
+      const M = maturityIdx(it);
+      if (M !== null && M > 0) {
+        if (m < M) {
+          const principal = seed + a * (m + 1);
+          const ig = (seed * r * m) / 12 + ((a * r) / 12) * (m * (m + 1)) / 2;
+          saving += principal + ig * (1 - (isTaxFree(it) ? 0 : TAX));
+        } else {
+          if (m === M) pool += savingPayout(it, M).total;
+          pool += a; // 만기 후 월 납입액은 예치(CMA)로 전환
+        }
+      } else {
+        const rt = (r * (1 - (isTaxFree(it) ? 0 : TAX))) / 12;
+        bal[it.id] = bal[it.id] * (1 + rt) + a;
+        saving += bal[it.id];
+      }
+    });
+    out.push({
+      idx: m,
+      label: idxShort(m),
+      saving: Math.round(saving),
+      invest: Math.round(invest),
+      pool: Math.round(pool + deposit),
+      total: Math.round(saving + invest + pool + deposit),
+    });
+  }
+  return out;
+}
+
+/* ------------------------------- 공용 UI 조각 ------------------------------- */
+const Card = ({ className = '', children }) => (
+  <div className={`bg-white rounded-3xl shadow-[0_2px_12px_rgba(0,0,0,0.04)] border border-gray-100 ${className}`}>{children}</div>
+);
+
+const SectionTitle = ({ icon: Icon, title, sub, right }) => (
+  <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+    <div className="flex items-start gap-2.5 min-w-0">
+      {Icon && (
+        <div className="w-9 h-9 rounded-2xl bg-gray-50 flex items-center justify-center shrink-0">
+          <Icon size={18} className="text-gray-700" />
+        </div>
+      )}
+      <div className="min-w-0">
+        <h2 className="text-[17px] font-bold text-gray-900 leading-tight">{title}</h2>
+        {sub && <p className="text-[13px] text-gray-500 mt-0.5">{sub}</p>}
+      </div>
+    </div>
+    {right}
+  </div>
+);
+
+const ProgressBar = ({ value, color = '#3182F6', height = 'h-2.5' }) => (
+  <div className={`w-full ${height} bg-gray-100 rounded-full overflow-hidden`}>
+    <div
+      className="h-full rounded-full transition-all duration-500"
+      style={{ width: `${Math.max(0, Math.min(100, value))}%`, background: color }}
+    />
+  </div>
+);
+
+const MoneyInput = ({ value, onChange, className = '', placeholder = '0' }) => (
+  <input
+    type="text"
+    inputMode="numeric"
+    value={toNum(value) === 0 ? '' : num(value)}
+    placeholder={placeholder}
+    onChange={(e) => onChange(Number(e.target.value.replace(/[^0-9]/g, '')) || 0)}
+    className={className}
+  />
+);
+
+const NumberInput = ({ value, onChange, className = '', step = '0.1', min = '0' }) => (
+  <input
+    type="number"
+    step={step}
+    min={min}
+    value={value === '' || value === null || value === undefined ? '' : value}
+    onChange={(e) => onChange(e.target.value === '' ? 0 : Number(e.target.value))}
+    className={className}
+  />
+);
+
+const Modal = ({ open, onClose, title, children, wide = false }) => {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/40" onClick={onClose}>
+      <div
+        className={`bg-white rounded-3xl shadow-xl w-full ${wide ? 'max-w-2xl' : 'max-w-md'} max-h-[90vh] overflow-auto`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-6 pt-5 pb-2">
+          <h3 className="text-lg font-bold text-gray-900">{title}</h3>
+          <button onClick={onClose} className="p-2 -mr-2 rounded-full hover:bg-gray-100" aria-label="닫기">
+            <X size={18} className="text-gray-500" />
+          </button>
+        </div>
+        <div className="px-6 pb-6">{children}</div>
+      </div>
+    </div>
+  );
+};
+
+const ChartTooltip = ({ active, payload, label, goal }) => {
+  if (!active || !payload || !payload.length) return null;
+  const row = payload[0].payload;
+  const rate = goal > 0 ? (row.total / goal) * 100 : 0;
+  return (
+    <div className="bg-white/95 backdrop-blur rounded-2xl shadow-lg border border-gray-100 px-4 py-3 text-[13px] min-w-[200px]">
+      <div className="font-semibold text-gray-900 mb-2">{label === '현재' ? '현재 (보유 시드머니)' : `20${label.replace('.', '년 ')}월`}</div>
+      {[
+        ['저축 원리금', row.saving, CATS.saving.color],
+        ['투자 평가금', row.invest, CATS.invest.color],
+        ['현금·보증금·예치금',row.pool, POOL_COLOR],
+      ].map(([name, v, c]) => (
+        <div key={name} className="flex items-center justify-between gap-4 py-0.5">
+          <span className="flex items-center gap-1.5 text-gray-600">
+            <span className="w-2.5 h-2.5 rounded-sm" style={{ background: c }} />
+            {name}
+          </span>
+          <span className="tabular-nums text-gray-900">{won(v)}</span>
+        </div>
+      ))}
+      <div className="border-t border-gray-100 mt-2 pt-2 flex items-center justify-between font-semibold">
+        <span>합계</span>
+        <span className="tabular-nums">{won(row.total)}</span>
+      </div>
+      <div className="text-gray-500 mt-1">목표 대비 {pct1(rate)}</div>
+      {(row.plan !== null && row.plan !== undefined) && (
+        <div className="border-t border-gray-100 mt-2 pt-2 space-y-0.5">
+          <div className="flex items-center justify-between gap-4">
+            <span className="flex items-center gap-1.5 text-gray-600"><span className="w-3 border-t-2 border-dashed" style={{ borderColor: PLAN_COLOR }} />계획 목표 자산</span>
+            <span className="tabular-nums">{won(row.plan)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="flex items-center gap-1.5 text-gray-600"><span className="w-3 border-t-2" style={{ borderColor: ACTUAL_COLOR }} />실제 기록 자산</span>
+            <span className="tabular-nums font-semibold" style={{ color: row.actual === null ? '#B0B8C1' : ACTUAL_COLOR }}>{row.actual === null ? '미기록' : won(row.actual)}</span>
+          </div>
+          {row.actual !== null && (
+            <div className={`text-right tabular-nums ${row.actual - row.plan >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>
+              {row.actual - row.plan >= 0 ? '+' : '-'}{won(Math.abs(row.actual - row.plan))}
+            </div>
+          )}
+        </div>
+      )}
+      {row.memo && (
+        <div className="mt-2 rounded-xl bg-violet-50 text-violet-800 px-2.5 py-1.5 flex items-start gap-1.5 max-w-[240px]">
+          <MessageSquare size={13} className="mt-0.5 shrink-0" />
+          <span className="break-words">{row.memo}</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// 실제 기록 자산 점: 증감 이슈 메모가 있는 달은 '!' 마커로 강조
+const ActualDot = (props) => {
+  const { cx, cy, payload, index } = props;
+  if (cx === null || cx === undefined || cy === null || cy === undefined || !payload || payload.actual === null || payload.actual === undefined) {
+    return <g key={`ad-${index}`} />;
+  }
+  if (payload.memo) {
+    return (
+      <g key={`ad-${index}`}>
+        <circle cx={cx} cy={cy} r={9} fill={ACTUAL_COLOR} stroke="#fff" strokeWidth={2} />
+        <text x={cx} y={cy + 4} textAnchor="middle" fontSize={12} fontWeight={800} fill="#fff">!</text>
+      </g>
+    );
+  }
+  return <circle key={`ad-${index}`} cx={cx} cy={cy} r={4.5} fill={ACTUAL_COLOR} stroke="#fff" strokeWidth={2} />;
+};
+
+// 비어 있음(null)과 0원을 구분하는 금액 입력
+const OptionalMoneyInput = ({ value, onChange, className = '', placeholder = '입력' }) => (
+  <input
+    type="text"
+    inputMode="numeric"
+    value={value === null || value === undefined ? '' : num(value)}
+    placeholder={placeholder}
+    onChange={(e) => {
+      const digits = e.target.value.replace(/[^0-9]/g, '');
+      onChange(digits === '' ? null : Number(digits));
+    }}
+    className={className}
+  />
+);
+
+/* ================================ 메인 컴포넌트 ================================ */
+function FinanceDashboard2027() {
+  const [firstVisit] = useState(() => {
+    try {
+      return !window.localStorage.getItem(STORAGE_KEY) && !window.localStorage.getItem(ONBOARD_KEY);
+    } catch (e) {
+      return true;
+    }
+  });
+  const [data, setData] = useState(() => loadStored() || emptyState());
+  const [view, setView] = useState('dashboard');
+  const [checkMonth, setCheckMonth] = useState(() => {
+    const now = new Date();
+    const idx = keyToIdx(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+    return Math.max(0, Math.min(CHECK_MONTHS - 1, idx === null ? 0 : idx));
+  });
+  const [onboardOpen, setOnboardOpen] = useState(firstVisit);
+  const [confirm, setConfirm] = useState(null); // 'empty'
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importError, setImportError] = useState('');
+  const [toast, setToast] = useState('');
+  const [seedOpen, setSeedOpen] = useState(false);
+  const [newTask, setNewTask] = useState({}); // 월별 새 행동 목표 입력값
+  const [saveState, setSaveState] = useState('saved');
+  const fileRef = useRef(null);
+
+  /* ------------------------- localStorage 자동 저장 ------------------------- */
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      setSaveState('saved');
+    } catch (e) {
+      setSaveState('error');
+    }
+  }, [data]);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const t = setTimeout(() => setToast(''), 2400);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  /* ------------------------------ 상태 변경 함수 ------------------------------ */
+  const patch = (p) => setData((d) => ({ ...d, ...p }));
+  const updateItem = (id, field, value) =>
+    setData((d) => ({ ...d, items: d.items.map((i) => (i.id === id ? { ...i, [field]: value } : i)) }));
+  const changeCategory = (id, category) =>
+    setData((d) => ({
+      ...d,
+      items: d.items.map((i) =>
+        i.id === id
+          ? {
+              ...i,
+              category,
+              productType: PRODUCT_TYPES[category].includes(i.productType) ? i.productType : PRODUCT_TYPES[category][category === 'saving' ? 2 : 0],
+              maturity: category === 'saving' ? i.maturity : '',
+            }
+          : i,
+      ),
+    }));
+  const addItem = (category) => setData((d) => ({ ...d, items: [...d.items, blankItem(category)] }));
+  const removeItem = (id) =>
+    setData((d) => {
+      const checks = {};
+      Object.entries(d.checks || {}).forEach(([k, v]) => {
+        const c = { ...v };
+        delete c[id];
+        checks[k] = c;
+      });
+      return { ...d, items: d.items.filter((i) => i.id !== id), checks };
+    });
+  const toggleCheck = (key, id) =>
+    setData((d) => {
+      const cur = { ...((d.checks || {})[key] || {}) };
+      cur[id] = !cur[id];
+      return { ...d, checks: { ...d.checks, [key]: cur } };
+    });
+  const setAllChecks = (key, ids, value) =>
+    setData((d) => {
+      const cur = { ...((d.checks || {})[key] || {}) };
+      ids.forEach((id) => { cur[id] = value; });
+      return { ...d, checks: { ...d.checks, [key]: cur } };
+    });
+
+  /* ------------------------ 월별 결산 트래커 조작 ------------------------ */
+  const patchMonth = (key, p) =>
+    setData((d) => {
+      const t = { ...(d.tracker || {}) };
+      t[key] = { target: null, actual: null, memo: '', rebased: false, tasks: [], ...(t[key] || {}), ...p };
+      return { ...d, tracker: t };
+    });
+
+  const addTask = (key) => {
+    const text = (newTask[key] || '').trim();
+    if (!text) return;
+    setData((d) => {
+      const t = { ...(d.tracker || {}) };
+      const m = { target: null, actual: null, memo: '', rebased: false, tasks: [], ...(t[key] || {}) };
+      t[key] = { ...m, tasks: [...(m.tasks || []), { id: uid(), text, status: 'todo' }] };
+      return { ...d, tracker: t };
+    });
+    setNewTask((s) => ({ ...s, [key]: '' }));
+  };
+
+  const updateTaskText = (key, id, text) =>
+    setData((d) => {
+      const t = { ...(d.tracker || {}) };
+      const m = t[key] || {};
+      t[key] = { ...m, tasks: (m.tasks || []).map((x) => (x.id === id ? { ...x, text } : x)) };
+      return { ...d, tracker: t };
+    });
+
+  const removeTask = (key, id) =>
+    setData((d) => {
+      const t = { ...(d.tracker || {}) };
+      const m = t[key] || {};
+      t[key] = { ...m, tasks: (m.tasks || []).filter((x) => x.id !== id) };
+      // 이 항목에서 이월된, 아직 손대지 않은 복제본은 함께 정리
+      const nk = nextTrackMonth(key);
+      if (nk && t[nk]) t[nk] = { ...t[nk], tasks: (t[nk].tasks || []).filter((x) => !(x.fromId === id && x.status === 'todo')) };
+      return { ...d, tracker: t };
+    });
+
+  // 상태 변경 + [이월 자동 넘김]: '이월'이면 다음 달 최상단에 "[이월] 항목명" 복제
+  const setTaskStatus = (key, id, status) => {
+    let carried = false;
+    setData((d) => {
+      const t = { ...(d.tracker || {}) };
+      const m = t[key] || {};
+      const tasks = (m.tasks || []).map((x) => (x.id === id ? { ...x, status } : x));
+      t[key] = { ...m, tasks };
+      const task = tasks.find((x) => x.id === id);
+      const nk = nextTrackMonth(key);
+      if (nk && task) {
+        const next = { target: null, actual: null, memo: '', rebased: false, tasks: [], ...(t[nk] || {}) };
+        let ntasks = [...(next.tasks || [])];
+        const existing = ntasks.find((x) => x.fromId === id);
+        if (status === 'carry' && !existing) {
+          const base = task.text.replace(/^\[이월\]\s*/, '');
+          ntasks = [{ id: uid(), text: `[이월] ${base}`, status: 'todo', fromId: id }, ...ntasks];
+          carried = true;
+        }
+        if (status !== 'carry' && existing && existing.status === 'todo') {
+          ntasks = ntasks.filter((x) => x.fromId !== id);
+        }
+        t[nk] = { ...next, tasks: ntasks };
+      }
+      return { ...d, tracker: t };
+    });
+    if (status === 'carry') {
+      const nk = nextTrackMonth(key);
+      setTimeout(() => setToast(nk ? `${Number(nk.slice(5))}월 행동 목표 맨 위로 이월했어요.` : '12월 항목은 다음 해 계획으로 넘겨 주세요.'), 0);
+    }
+    return carried;
+  };
+
+  // [목표선 현실화] 해당 월 실제 자산 기준으로 이후 달 목표 = 기존 목표 + (실제 − 목표)
+  const rebaseline = (key) => {
+    const row = trackByKey[key];
+    if (!row || row.actual === null) return;
+    const offset = row.actual - row.target;
+    const startPos = TRACK_MONTHS.indexOf(key);
+    setData((d) => {
+      const t = { ...(d.tracker || {}) };
+      TRACK_MONTHS.slice(startPos + 1).forEach((k) => {
+        const cur = trackByKey[k].target;
+        t[k] = { target: null, actual: null, memo: '', rebased: false, tasks: [], ...(t[k] || {}), target: Math.max(0, Math.round(cur + offset)) };
+      });
+      t[key] = { target: null, actual: null, memo: '', tasks: [], ...(t[key] || {}), rebased: true };
+      return { ...d, tracker: t };
+    });
+    setToast(`${Number(key.slice(5))}월 실제 자산 기준으로 이후 목표를 ${won(Math.abs(offset))} ${offset < 0 ? '낮춰' : '높여'} 재조정했어요.`);
+  };
+
+  const resetTargets = () =>
+    setData((d) => {
+      const t = {};
+      Object.entries(d.tracker || {}).forEach(([k, v]) => { t[k] = { ...v, target: null, rebased: false }; });
+      return { ...d, tracker: t };
+    });
+
+  const markOnboarded = () => {
+    try { window.localStorage.setItem(ONBOARD_KEY, '1'); } catch (e) { /* noop */ }
+    setOnboardOpen(false);
+  };
+
+  const applyReset = (kind) => {
+    if (kind !== 'empty') return;
+    setData(emptyState());
+    setConfirm(null);
+    setView('editor');
+    setToast('빈 값으로 초기화했어요. 월급과 항목부터 입력해 주세요.');
+  };
+
+  const exportJson = () => {
+    const text = JSON.stringify(data, null, 2);
+    setExportOpen(true);
+    try {
+      const blob = new Blob([text], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `finance-2027-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (e) { /* 다운로드가 막힌 환경에서는 모달의 텍스트 복사를 사용 */ }
+  };
+
+  const copyExport = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
+      setToast('백업 JSON을 클립보드에 복사했어요.');
+    } catch (e) {
+      setToast('복사가 막혀 있어요. 텍스트를 직접 선택해 복사해 주세요.');
+    }
+  };
+
+  const applyImport = (text) => {
+    try {
+      const next = normalizeState(JSON.parse(text));
+      setData(next);
+      setImportOpen(false);
+      setImportText('');
+      setImportError('');
+      markOnboarded();
+      setToast('백업 데이터를 불러왔어요.');
+    } catch (e) {
+      setImportError(e.message && e.message.includes('백업') ? e.message : 'JSON 형식이 올바르지 않습니다. 파일 내용을 확인해 주세요.');
+    }
+  };
+
+  const onFile = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => applyImport(String(reader.result || ''));
+    reader.onerror = () => setImportError('파일을 읽지 못했어요.');
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  /* ------------------------------- 파생 지표 ------------------------------- */
+  const salary = toNum(data.salary);
+  const goal = toNum(data.goalAmount);
+  const payDay = clampPayDay(data.payDay); // 결산 기준일(월급날)
+  const pctOfSalary = (v) => (salary > 0 ? (v / salary) * 100 : 0);
+
+  const totals = useMemo(() => {
+    const t = { saving: { amount: 0, seed: 0, weight: 0 }, invest: { amount: 0, seed: 0, weight: 0 }, expense: { amount: 0, seed: 0, weight: 0 } };
+    data.items.forEach((i) => {
+      t[i.category].amount += toNum(i.amount);
+      t[i.category].seed += toNum(i.seed);
+      t[i.category].weight += toNum(i.weight);
+    });
+    return t;
+  }, [data.items]);
+
+  const allocated = totals.saving.amount + totals.invest.amount + totals.expense.amount;
+  const remaining = salary - allocated;
+  const monthTarget = totals.saving.amount + totals.invest.amount;
+  const saveInvestPct = pctOfSalary(monthTarget);
+  const expensePct = pctOfSalary(totals.expense.amount);
+
+  const cashSeed = toNum(data.cashSeed);
+  const depositSeed = toNum(data.depositSeed);
+  const sim = useMemo(() => simulate(data, SEARCH_MONTHS), [data]);
+
+  /* ---------------------- 월별 결산 트래커 파생값 ---------------------- */
+  const tracker = data.tracker || {};
+  const trackRows = useMemo(
+    () =>
+      TRACK_MONTHS.map((key) => {
+        const r = tracker[key] || {};
+        const idx = keyToIdx(key);
+        const autoTarget = sim[idx] ? sim[idx].total : 0;
+        const target = r.target === null || r.target === undefined ? autoTarget : toNum(r.target);
+        const actual = r.actual === null || r.actual === undefined ? null : toNum(r.actual);
+        const diff = actual === null ? null : actual - target;
+        const rate = actual === null || target <= 0 ? null : (actual / target) * 100;
+        return {
+          key,
+          idx,
+          autoTarget,
+          target,
+          isAuto: r.target === null || r.target === undefined,
+          actual,
+          diff,
+          rate,
+          memo: r.memo || '',
+          rebased: !!r.rebased,
+          tasks: Array.isArray(r.tasks) ? r.tasks : [],
+        };
+      }),
+    [tracker, sim],
+  );
+  const trackByKey = useMemo(() => {
+    const map = {};
+    trackRows.forEach((r) => { map[r.key] = r; });
+    return map;
+  }, [trackRows]);
+
+  // 차트 시작점(0개월 차) = 현재 시드머니 총합, 이후 2026-12 납입부터 누적
+  // 2027년 구간에는 계획 목표(점선)·실제 기록(실선)·증감 이슈 메모를 함께 싣는다
+  const chartData = useMemo(() => {
+    const start = {
+      idx: -1,
+      label: '현재',
+      saving: Math.round(totals.saving.seed),
+      invest: Math.round(totals.invest.seed),
+      pool: Math.round(cashSeed + depositSeed),
+      total: Math.round(totals.saving.seed + totals.invest.seed + cashSeed + depositSeed),
+    };
+    return [start, ...sim.slice(0, CHART_END_IDX + 1)].map((p) => {
+      const r = p.idx >= 0 ? trackByKey[idxToKey(p.idx)] : null;
+      return r
+        ? { ...p, plan: Math.round(r.target), actual: r.actual, memo: r.memo }
+        : { ...p, plan: null, actual: null, memo: '' };
+    });
+  }, [sim, totals, cashSeed, depositSeed, trackByKey]);
+
+  const itemById = useMemo(() => {
+    const map = {};
+    data.items.forEach((i) => { map[i.id] = i; });
+    return map;
+  }, [data.items]);
+
+  // 항목별 체크 완료 납입액
+  const checkedByItem = useMemo(() => {
+    const res = {};
+    Object.entries(data.checks || {}).forEach(([key, row]) => {
+      const mIdx = keyToIdx(key);
+      Object.entries(row || {}).forEach(([id, done]) => {
+        if (!done) return;
+        const it = itemById[id];
+        if (!it || it.category === 'expense') return;
+        if (!res[id]) res[id] = { toItem: 0, toPool: 0 };
+        const M = maturityIdx(it);
+        if (it.category === 'saving' && M !== null && M > 0 && mIdx !== null && mIdx >= M) res[id].toPool += toNum(it.amount);
+        else res[id].toItem += toNum(it.amount);
+      });
+    });
+    return res;
+  }, [data.checks, itemById]);
+
+  const seedTotal = totals.saving.seed + totals.invest.seed + cashSeed + depositSeed;
+  const seedItems = data.items.filter((i) => i.category !== 'expense');
+  const checkedTotal = Object.values(checkedByItem).reduce((s, v) => s + v.toItem + v.toPool, 0);
+  const currentAsset = seedTotal + checkedTotal;
+  const goalRate = goal > 0 ? (currentAsset / goal) * 100 : 0;
+
+  const checkKey = idxToKey(checkMonth);
+  const monthChecks = (data.checks || {})[checkKey] || {};
+  const checklistItems = data.items.filter((i) => toNum(i.amount) > 0);
+  const siItems = checklistItems.filter((i) => i.category !== 'expense');
+  const exItems = checklistItems.filter((i) => i.category === 'expense');
+  const doneSI = siItems.filter((i) => monthChecks[i.id]).reduce((s, i) => s + toNum(i.amount), 0);
+  const execRate = monthTarget > 0 ? (doneSI / monthTarget) * 100 : 0;
+  const doneEx = exItems.filter((i) => monthChecks[i.id]).length;
+
+  const end2027 = sim[12];
+  const reachIdx = useMemo(() => {
+    if (goal <= 0) return null;
+    const f = sim.find((r) => r.total >= goal);
+    return f ? f.idx : -1;
+  }, [sim, goal]);
+  const alreadyReached = goal > 0 && currentAsset >= goal;
+
+  const goalIdx = keyToIdx(data.goalMonth);
+  const goalIdxValid = goalIdx !== null && goalIdx >= 0 && goalIdx < SEARCH_MONTHS;
+
+  // 만기 상품 타임라인
+  const maturityList = useMemo(
+    () =>
+      data.items
+        .filter(hasActiveMaturity)
+        .map((it) => {
+          const M = maturityIdx(it);
+          const payout = savingPayout(it, M);
+          const acc = toNum(it.seed) + ((checkedByItem[it.id] && checkedByItem[it.id].toItem) || 0);
+          return { item: it, M, payout, acc, dday: daysUntil(it.maturity) };
+        })
+        .sort((a, b) => a.M - b.M),
+    [data.items, checkedByItem],
+  );
+  const noMaturitySavings = data.items.filter((i) => i.category === 'saving' && !hasActiveMaturity(i));
+  const timelineMax = Math.max(CHART_END_IDX, ...maturityList.map((m) => m.M));
+
+  // 목표 역산
+  const reverse = useMemo(() => {
+    if (!goalIdxValid || goal <= 0) return null;
+    const projected = sim[goalIdx].total;
+    const gap = goal - projected;
+    const n = goalIdx + 1;
+    const i = ((toNum(data.reinvestRate) / 100) * (1 - TAX)) / 12;
+    const factor = i > 0 ? ((1 + i) ** n - 1) / i : n;
+    const monthlyNeed = gap > 0 ? Math.ceil(gap / factor / 10000) * 10000 : 0;
+    const surplusMonthly = gap < 0 ? Math.floor(-gap / factor / 10000) * 10000 : 0;
+    const newExpense = totals.expense.amount - monthlyNeed;
+    return {
+      projected,
+      gap,
+      monthlyNeed,
+      surplusMonthly,
+      newExpense,
+      newExpensePct: pctOfSalary(Math.max(0, newExpense)),
+      newSaveInvest: monthTarget + monthlyNeed,
+      newSaveInvestPct: pctOfSalary(monthTarget + monthlyNeed),
+      possibleByExpense: newExpense >= 0,
+    };
+  }, [sim, goalIdx, goalIdxValid, goal, data.reinvestRate, totals.expense.amount, monthTarget, salary]);
+
+  // 인사이트
+  const insights = useMemo(() => {
+    const list = [];
+    // 1) 비중 진단
+    if (salary <= 0) {
+      list.push({ tone: 'warn', icon: AlertTriangle, title: '월급을 먼저 입력해 주세요', body: '상세 편집 뷰에서 월 고정 수입을 입력하면 배분 비중과 진단이 계산됩니다.' });
+    } else {
+      const grade = saveInvestPct >= 60 ? '매우 우수합니다' : saveInvestPct >= 45 ? '우수합니다' : saveInvestPct >= 30 ? '양호한 편입니다' : '개선이 필요합니다';
+      const tSI = toNum(data.catTargets.saving) + toNum(data.catTargets.invest);
+      const diff = saveInvestPct - tSI;
+      list.push({
+        tone: saveInvestPct >= 45 ? 'good' : saveInvestPct >= 30 ? 'info' : 'warn',
+        icon: Sparkles,
+        title: `현재 저축·투자 비중이 ${pct1(saveInvestPct)}로 ${grade}`,
+        body: `저축 ${pct1(pctOfSalary(totals.saving.amount))} · 투자 ${pct1(pctOfSalary(totals.invest.amount))} · 지출 ${pct1(expensePct)}. 목표 비중(저축+투자 ${pct1(tSI)}) 대비 ${diff >= 0 ? `${pct1(diff)}p 높게` : `${pct1(-diff)}p 낮게`} 배분되어 있어요.`,
+      });
+    }
+    // 2) 다가오는 만기 목돈
+    const next = maturityList[0];
+    if (next) {
+      const extraLabel = isMatching(next.item) ? `매칭금 ${man(next.payout.matching)}` : isSubsidy(next.item) ? `장려금 ${man(next.payout.subsidy)}` : `세후이자 ${man(next.payout.interest)}`;
+      list.push({
+        tone: 'info',
+        icon: PiggyBank,
+        title: `${next.item.name} 만기(20${idxShort(next.M)}) 시 목돈 ${man(next.payout.total)}이 유입됩니다`,
+        body: `원금 ${man(next.payout.principal)}에 ${extraLabel}이 더해져요. 만기 후에는 연 ${pct1(data.reinvestRate)} 예치로 굴리는 것으로 계산했어요.`,
+      });
+    } else {
+      const isa = data.items.filter((i) => i.category === 'invest').sort((a, b) => toNum(b.amount) - toNum(a.amount))[0];
+      list.push({
+        tone: 'info',
+        icon: TrendingUp,
+        title: isa ? `가장 큰 투자 엔진은 ${isa.name || '투자 항목'}입니다` : '만기형 상품이 없습니다',
+        body: isa ? `월 ${man(isa.amount)}을 기대수익률 연 ${pct1(isa.rate)}로 굴리고 있어요. 수익률 슬라이더로 변동 폭을 확인해 보세요.` : '만기일이 있는 적금을 추가하면 목돈 유입 시점을 알려드려요.',
+      });
+    }
+    // 3) 초과 배분 / 지출 점검
+    if (salary > 0 && remaining < 0) {
+      list.push({ tone: 'warn', icon: AlertTriangle, title: `월급보다 ${won(-remaining)} 초과 배분되어 있어요`, body: '지출 항목을 줄이거나 저축·투자 금액을 조정해 배분 합계를 월급 이하로 맞춰 주세요.' });
+    } else if (salary > 0 && expensePct > toNum(data.catTargets.expense)) {
+      list.push({ tone: 'warn', icon: AlertTriangle, title: `지출 비중이 목표보다 ${pct1(expensePct - toNum(data.catTargets.expense))}p 높아요`, body: `현재 지출 ${won(totals.expense.amount)}(${pct1(expensePct)}), 목표 ${pct1(data.catTargets.expense)}. 고정비부터 점검해 보세요.` });
+    } else if (salary > 0) {
+      const biggest = data.items.filter((i) => i.category === 'expense').sort((a, b) => toNum(b.amount) - toNum(a.amount))[0];
+      list.push({
+        tone: 'good',
+        icon: CheckCircle2,
+        title: remaining > 0 ? `지출은 목표 이내, 미배분 ${won(remaining)}이 남아요` : '지출이 목표 비중 이내로 관리되고 있어요',
+        body: remaining > 0 ? '남는 금액을 ISA나 비상금 예치로 배분하면 목표 달성이 더 빨라져요.' : `가장 큰 지출은 ${biggest ? `${biggest.name} ${won(biggest.amount)}` : '없음'}입니다. 이번 달 체크리스트 실행률은 ${pct1(execRate)}예요.`,
+      });
+    }
+    return list.slice(0, 3);
+  }, [salary, saveInvestPct, expensePct, totals, data.catTargets, data.items, data.reinvestRate, maturityList, remaining, execRate]);
+
+  const investSliders = data.items.filter((i) => i.category === 'invest' && (toNum(i.amount) > 0 || toNum(i.seed) > 0));
+  const final2030 = chartData[chartData.length - 1];
+
+  /* ================================ 렌더링 ================================ */
+  const toneStyle = {
+    good: 'bg-emerald-50 text-emerald-700',
+    info: 'bg-blue-50 text-blue-700',
+    warn: 'bg-amber-50 text-amber-700',
+  };
+
+  const headerBtn = 'inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-[13px] font-medium text-gray-700 bg-gray-50 hover:bg-gray-100 active:bg-gray-200 transition';
+
+  return (
+    <div className="min-h-screen bg-[#F2F4F6] text-[#191F28]" style={{ fontFamily: "'Pretendard', 'Noto Sans KR', system-ui, -apple-system, sans-serif" }}>
+      {/* ------------------------------ 헤더 ------------------------------ */}
+      <header className="bg-white border-b border-gray-100">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center gap-x-4 gap-y-3">
+          <div className="flex items-center gap-3 mr-auto min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-[#3182F6] flex items-center justify-center shrink-0">
+              <Wallet size={20} className="text-white" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-[19px] sm:text-[21px] font-extrabold tracking-tight leading-tight">2027 전략적 재무 대시보드</h1>
+              <p className="text-[12px] text-gray-500 flex items-center gap-1">
+                기준 2026년 12월 · {saveState === 'saved' ? '이 브라우저에 자동 저장됨' : '저장 실패(브라우저 저장소 차단)'}
+              </p>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 bg-gray-50 rounded-2xl pl-3 pr-2 h-11 border border-gray-100 focus-within:ring-2 focus-within:ring-blue-300">
+            <Target size={16} className="text-[#3182F6] shrink-0" />
+            <span className="text-[12px] text-gray-500 whitespace-nowrap">2027 최종 목표</span>
+            <MoneyInput
+              value={data.goalAmount}
+              onChange={(v) => patch({ goalAmount: v })}
+              className="w-32 bg-transparent text-right font-bold text-[15px] outline-none tabular-nums"
+            />
+            <span className="text-[13px] text-gray-600">원</span>
+          </label>
+
+          <div className="flex flex-wrap bg-gray-100 rounded-2xl p-1">
+            {[
+              ['dashboard', LayoutDashboard, '핀테크 대시보드'],
+              ['tracker', ClipboardCheck, '월별 결산 & 행동 트래커'],
+              ['editor', Table2, '엑셀 상세 편집'],
+            ].map(([key, Icon, label]) => (
+              <button
+                key={key}
+                onClick={() => setView(key)}
+                className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-[13px] font-semibold transition whitespace-nowrap ${view === key ? 'bg-white shadow-sm text-gray-900' : 'text-gray-500 hover:text-gray-800'}`}
+              >
+                <Icon size={15} /> {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            <button className={headerBtn} onClick={exportJson} title="JSON 백업 저장"><Download size={15} /><span>백업 저장</span></button>
+            <button className={headerBtn} onClick={() => { setImportError(''); setImportOpen(true); }} title="JSON 불러오기"><Upload size={15} /><span>불러오기</span></button>
+            <button className={headerBtn} onClick={() => setConfirm('empty')} title="빈 값으로 초기화"><Eraser size={15} /><span>빈 값 초기화</span></button>
+            <button className={`${headerBtn} !bg-blue-50 !text-[#1B64DA]`} onClick={() => setHelpOpen(true)} title="사용설명서"><HelpCircle size={15} /><span>사용법</span></button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+        {view === 'dashboard' ? (
+          <>
+            {/* --------------------------- KPI 카드 --------------------------- */}
+            <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              <Card className="p-5">
+                <div className="flex items-center gap-2 text-[13px] text-gray-500 mb-3">
+                  <span className="w-7 h-7 rounded-xl bg-blue-50 flex items-center justify-center"><Target size={15} className="text-[#3182F6]" /></span>
+                  2027 목표 달성 현황
+                </div>
+                <div className="text-[28px] font-extrabold tracking-tight tabular-nums">{pct1(goalRate)}</div>
+                <div className="text-[13px] text-gray-500 mb-3 tabular-nums">{won(currentAsset)} / {won(goal)}</div>
+                <ProgressBar value={goalRate} />
+                <button onClick={() => setSeedOpen(true)} className="text-[12px] text-gray-400 mt-2 hover:text-[#3182F6] text-left">
+                  시드머니 {man(seedTotal)} + 체크 완료 납입 {man(checkedTotal)} · <span className="underline underline-offset-2">시드머니 수정</span>
+                </button>
+              </Card>
+
+              <Card className="p-5">
+                <div className="flex items-center gap-2 text-[13px] text-gray-500 mb-3">
+                  <span className="w-7 h-7 rounded-xl bg-emerald-50 flex items-center justify-center"><CheckCircle2 size={15} className="text-emerald-600" /></span>
+                  {idxLabel(checkMonth)} 저축·투자 실행률
+                </div>
+                <div className="text-[28px] font-extrabold tracking-tight tabular-nums">{pct1(execRate)}</div>
+                <div className="text-[13px] text-gray-500 mb-3 tabular-nums">{won(doneSI)} / {won(monthTarget)}</div>
+                <ProgressBar value={execRate} color="#12B886" />
+                <div className="text-[12px] text-gray-400 mt-2">체크리스트에서 이체 완료를 표시하세요</div>
+              </Card>
+
+              <Card className="p-5">
+                <div className="flex items-center gap-2 text-[13px] text-gray-500 mb-3">
+                  <span className="w-7 h-7 rounded-xl bg-amber-50 flex items-center justify-center"><TrendingUp size={15} className="text-amber-600" /></span>
+                  2027년 12월 예상 총 자산
+                </div>
+                <div className="text-[28px] font-extrabold tracking-tight tabular-nums">{man(end2027.total)}</div>
+                <div className="text-[13px] text-gray-500 mb-3 tabular-nums">{won(end2027.total)}</div>
+                <div className="flex h-2.5 rounded-full overflow-hidden bg-gray-100 gap-[2px]">
+                  {[['saving', CATS.saving.color], ['invest', CATS.invest.color], ['pool', POOL_COLOR]].map(([k, c]) => (
+                    <div key={k} style={{ width: `${end2027.total > 0 ? (end2027[k] / end2027.total) * 100 : 0}%`, background: c }} />
+                  ))}
+                </div>
+                <div className="text-[12px] text-gray-400 mt-2">저축 {shortWon(end2027.saving)} · 투자 {shortWon(end2027.invest)} · 현금·예치 {shortWon(end2027.pool)}</div>
+              </Card>
+
+              <Card className="p-5">
+                <div className="flex items-center gap-2 text-[13px] text-gray-500 mb-3">
+                  <span className="w-7 h-7 rounded-xl bg-rose-50 flex items-center justify-center"><Flag size={15} className="text-rose-500" /></span>
+                  목표 달성 예상 시점
+                </div>
+                <div className="text-[28px] font-extrabold tracking-tight">
+                  {goal <= 0 ? '목표 미설정' : alreadyReached ? '달성 완료' : reachIdx === -1 ? '30년 내 미도달' : idxLabel(reachIdx)}
+                </div>
+                <div className="text-[13px] text-gray-500 mb-3">
+                  {goal > 0 && !alreadyReached && reachIdx >= 0 && goalIdxValid
+                    ? reachIdx <= goalIdx
+                      ? `목표 시점(${idxLabel(goalIdx)})보다 ${goalIdx - reachIdx}개월 빠름`
+                      : `목표 시점(${idxLabel(goalIdx)})보다 ${reachIdx - goalIdx}개월 늦음`
+                    : '현재 배분·수익률 유지 기준'}
+                </div>
+                <ProgressBar
+                  value={goal > 0 && reachIdx >= 0 && goalIdxValid ? Math.min(100, ((goalIdx + 1) / (reachIdx + 1)) * 100) : alreadyReached ? 100 : 0}
+                  color={goalIdxValid && reachIdx >= 0 && reachIdx <= goalIdx ? '#12B886' : '#F04452'}
+                />
+                <div className="text-[12px] text-gray-400 mt-2">월 {man(monthTarget)} 저축·투자 페이스</div>
+              </Card>
+            </section>
+
+            {/* ---------------------- 현재 보유 시드머니 카드 ---------------------- */}
+            <Card className="p-5 sm:p-6">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-4">
+                <button onClick={() => setSeedOpen(true)} className="flex items-center gap-3 text-left group shrink-0">
+                  <div className="w-11 h-11 rounded-2xl bg-blue-50 flex items-center justify-center">
+                    <Landmark size={20} className="text-[#3182F6]" />
+                  </div>
+                  <div>
+                    <div className="text-[13px] text-gray-500">현재 총 보유 시드머니</div>
+                    <div className="text-[24px] font-extrabold tracking-tight tabular-nums group-hover:text-[#3182F6] transition">{won(seedTotal)}</div>
+                  </div>
+                </button>
+                <div className="flex-1 min-w-[260px]">
+                  <div className="flex h-3 rounded-full overflow-hidden gap-[2px] bg-gray-100">
+                    {seedTotal > 0 && [['saving', totals.saving.seed, CATS.saving.color], ['invest', totals.invest.seed, CATS.invest.color], ['cash', cashSeed, POOL_COLOR], ['deposit', depositSeed, DEPOSIT_COLOR]].map(([k, v, c]) => (
+                      <div key={k} style={{ width: `${(v / seedTotal) * 100}%`, background: c }} />
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[12px] text-gray-600">
+                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: CATS.saving.color }} />저축 통장 {won(totals.saving.seed)}</span>
+                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: CATS.invest.color }} />투자 계좌 {won(totals.invest.seed)}</span>
+                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: POOL_COLOR }} />현금·비상금 {won(cashSeed)}</span>
+                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: DEPOSIT_COLOR }} />보증금 {won(depositSeed)}</span>
+                  </div>
+                </div>
+                <button onClick={() => setSeedOpen(true)} className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#3182F6] hover:bg-[#1B64DA] text-white text-[13px] font-semibold shrink-0">
+                  <Pencil size={14} /> 시드머니 입력·수정
+                </button>
+              </div>
+              {seedTotal === 0 && (
+                <div className="mt-3 text-[13px] text-amber-700 bg-amber-50 rounded-xl px-3 py-2 flex items-center gap-1.5">
+                  <AlertTriangle size={14} className="shrink-0" /> 이미 모아 둔 돈이 있다면 입력해 주세요. 현재 자산, 만기 수령액, 달성률이 모두 이 금액에서 출발합니다.
+                </div>
+              )}
+            </Card>
+
+            {/* ------------------- 시뮬레이션 차트 + 체크리스트 ------------------- */}
+            <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <Card className="p-5 sm:p-6 lg:col-span-2 flex flex-col">
+                <SectionTitle
+                  icon={TrendingUp}
+                  title={final2030 && goal > 0 && final2030.total >= goal ? `2030년 1월 예상 자산 ${man(final2030.total)}, 목표의 ${pct1((final2030.total / goal) * 100)}` : `2030년 1월 예상 자산 ${man(final2030 ? final2030.total : 0)}`}
+                  sub="미래 자산 성장 시뮬레이션 · 2026.12 ~ 2030.01 월별 누적"
+                />
+
+                {investSliders.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 bg-gray-50 rounded-2xl p-4 mb-4">
+                    {investSliders.map((it) => (
+                      <div key={it.id}>
+                        <div className="flex items-center justify-between text-[13px] mb-1.5">
+                          <span className="text-gray-600">{it.name || '투자 항목'} 기대수익률</span>
+                          <span className="font-bold text-emerald-600 tabular-nums">연 {pct1(it.rate)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-10"
+                          max="20"
+                          step="0.5"
+                          value={toNum(it.rate)}
+                          onChange={(e) => updateItem(it.id, 'rate', Number(e.target.value))}
+                          className="w-full accent-[#12B886] h-2 cursor-pointer"
+                          aria-label={`${it.name} 기대수익률`}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-gray-600 mb-2">
+                  {[['저축 원리금', CATS.saving.color], ['투자 평가금', CATS.invest.color], ['현금·보증금·예치금',POOL_COLOR]].map(([n, c]) => (
+                    <span key={n} className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: c }} />{n}</span>
+                  ))}
+                  <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dashed border-rose-500" />목표 {man(goal)}</span>
+                  <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dashed" style={{ borderColor: PLAN_COLOR }} />계획 목표 자산(2027)</span>
+                  <span className="flex items-center gap-1.5"><span className="w-4 border-t-2" style={{ borderColor: ACTUAL_COLOR }} />실제 기록 자산</span>
+                </div>
+
+                <div className="flex-1 min-h-[300px] h-[320px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart data={chartData} margin={{ top: 16, right: 12, left: 0, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="gSaving" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={CATS.saving.color} stopOpacity={0.55} />
+                          <stop offset="100%" stopColor={CATS.saving.color} stopOpacity={0.25} />
+                        </linearGradient>
+                        <linearGradient id="gInvest" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={CATS.invest.color} stopOpacity={0.55} />
+                          <stop offset="100%" stopColor={CATS.invest.color} stopOpacity={0.25} />
+                        </linearGradient>
+                        <linearGradient id="gPool" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={POOL_COLOR} stopOpacity={0.55} />
+                          <stop offset="100%" stopColor={POOL_COLOR} stopOpacity={0.25} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#EEF0F3" vertical={false} />
+                      <XAxis dataKey="label" ticks={['현재', '27.06', '27.12', '28.06', '28.12', '29.06', '29.12']} interval={0} tick={{ fontSize: 12, fill: '#8B95A1' }} tickLine={false} axisLine={{ stroke: '#E5E8EB' }} />
+                      <YAxis
+                        tickFormatter={shortWon}
+                        tick={{ fontSize: 12, fill: '#8B95A1' }}
+                        tickLine={false}
+                        axisLine={false}
+                        width={56}
+                        domain={[0, (dataMax) => Math.ceil(Math.max(dataMax, goal * 1.1) / 1e7) * 1e7]}
+                      />
+                      <Tooltip content={<ChartTooltip goal={goal} />} />
+                      <Area type="monotone" dataKey="saving" stackId="1" isAnimationActive={false} stroke={CATS.saving.color} strokeWidth={2} fill="url(#gSaving)" />
+                      <Area type="monotone" dataKey="invest" stackId="1" isAnimationActive={false} stroke={CATS.invest.color} strokeWidth={2} fill="url(#gInvest)" />
+                      <Area type="monotone" dataKey="pool" stackId="1" isAnimationActive={false} stroke={POOL_COLOR} strokeWidth={2} fill="url(#gPool)" />
+                      {goal > 0 && (
+                        <ReferenceLine
+                          y={goal}
+                          stroke="#F04452"
+                          strokeDasharray="6 4"
+                          strokeWidth={1.5}
+                          label={{ value: `목표 ${man(goal)}`, position: 'insideTopLeft', fill: '#F04452', fontSize: 12 }}
+                        />
+                      )}
+                      {goalIdxValid && goalIdx <= CHART_END_IDX && (
+                        <ReferenceLine x={idxShort(goalIdx)} stroke="#B0B8C1" strokeDasharray="4 4" label={{ value: '목표 시점', position: 'insideTopRight', fill: '#8B95A1', fontSize: 12 }} />
+                      )}
+                      <Line type="monotone" dataKey="plan" stroke={PLAN_COLOR} strokeWidth={2} strokeDasharray="5 4" dot={false} activeDot={false} isAnimationActive={false} connectNulls={false} />
+                      <Line type="monotone" dataKey="actual" stroke={ACTUAL_COLOR} strokeWidth={2.5} dot={<ActualDot />} activeDot={{ r: 6, fill: ACTUAL_COLOR, stroke: '#fff', strokeWidth: 2 }} isAnimationActive={false} connectNulls />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </div>
+                {trackRows.some((r) => r.memo) && (
+                  <div className="flex flex-wrap gap-1.5 mt-3">
+                    {trackRows.filter((r) => r.memo).map((r) => (
+                      <button
+                        key={r.key}
+                        onClick={() => setView('tracker')}
+                        className="inline-flex items-center gap-1.5 max-w-full text-[12px] bg-violet-50 text-violet-800 rounded-lg px-2 py-1 hover:bg-violet-100"
+                        title="월별 결산 탭에서 보기"
+                      >
+                        <span className="w-4 h-4 rounded-full text-white text-[10px] font-extrabold flex items-center justify-center shrink-0" style={{ background: ACTUAL_COLOR }}>!</span>
+                        <span className="font-semibold shrink-0">{Number(r.key.slice(5))}월</span>
+                        <span className="truncate">{r.memo}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <p className="text-[12px] text-gray-400 mt-2">
+                  '현재'는 보유 시드머니 {man(seedTotal)}에서 출발합니다. 적금은 단리(세후, 정부장려금형·매칭형 비과세), 투자는 월복리 세전 기준. 현금·비상금, 만기 수령액, 만기 후 납입액은 연 {pct1(data.reinvestRate)} 예치로 굴리고, 보증금은 고정 금액으로 포함합니다.
+                  {toNum(data.bonus) > 0 && ` 보너스 ${man(data.bonus)}은 매년 12월 비상금 예치로 반영.`}
+                </p>
+              </Card>
+
+              <Card className="p-5 sm:p-6 flex flex-col">
+                <SectionTitle
+                  icon={CalendarClock}
+                  title="월급날 자동이체 체크리스트"
+                  sub={`${data.salaryBank || '입금 계좌'} 입금 ${won(salary)}`}
+                />
+                <div className="flex items-center gap-2 mb-3">
+                  <select
+                    value={checkMonth}
+                    onChange={(e) => setCheckMonth(Number(e.target.value))}
+                    className="flex-1 h-10 px-3 rounded-xl bg-gray-50 border border-gray-100 text-[14px] font-semibold outline-none focus:ring-2 focus:ring-blue-300"
+                  >
+                    {Array.from({ length: CHECK_MONTHS }, (_, i) => (
+                      <option key={i} value={i}>{idxLabel(i)}</option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={() => {
+                      const ids = checklistItems.map((i) => i.id);
+                      const allDone = ids.length > 0 && ids.every((id) => monthChecks[id]);
+                      setAllChecks(checkKey, ids, !allDone);
+                    }}
+                    className="h-10 px-3 rounded-xl text-[13px] font-medium bg-gray-50 hover:bg-gray-100 text-gray-700 whitespace-nowrap"
+                  >
+                    {checklistItems.length > 0 && checklistItems.every((i) => monthChecks[i.id]) ? '전체 해제' : '전체 체크'}
+                  </button>
+                </div>
+
+                <div className="rounded-2xl bg-blue-50/60 p-3.5 mb-3">
+                  <div className="flex items-center justify-between text-[13px] mb-1.5">
+                    <span className="text-gray-600">이번 달 목표 달성률</span>
+                    <span className="font-extrabold text-[#3182F6] text-[16px] tabular-nums">{pct1(execRate)}</span>
+                  </div>
+                  <ProgressBar value={execRate} />
+                  <div className="text-[12px] text-gray-500 mt-1.5">저축·투자 {won(doneSI)} 완료 · 지출 이체 {doneEx}/{exItems.length}건</div>
+                </div>
+
+                <div className="flex-1 overflow-auto max-h-[420px] -mx-1 px-1 space-y-3">
+                  {checklistItems.length === 0 && (
+                    <div className="text-[13px] text-gray-500 py-6 text-center">월 배분금액이 입력된 항목이 없어요.<br />상세 편집 뷰에서 항목을 추가해 주세요.</div>
+                  )}
+                  {CAT_ORDER.map((cat) => {
+                    const list = checklistItems.filter((i) => i.category === cat);
+                    if (!list.length) return null;
+                    return (
+                      <div key={cat}>
+                        <div className={`text-[12px] font-semibold mb-1.5 ${CATS[cat].text}`}>{CATS[cat].label}</div>
+                        <div className="space-y-1.5">
+                          {list.map((it) => {
+                            const done = !!monthChecks[it.id];
+                            const M = maturityIdx(it);
+                            const matured = it.category === 'saving' && M !== null && M > 0 && checkMonth >= M;
+                            return (
+                              <button
+                                key={it.id}
+                                onClick={() => toggleCheck(checkKey, it.id)}
+                                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl text-left transition border ${done ? 'bg-gray-50 border-gray-100' : 'bg-white border-gray-100 hover:border-blue-200 hover:bg-blue-50/40'}`}
+                              >
+                                {done ? <CheckCircle2 size={22} className="text-[#3182F6] shrink-0" /> : <Circle size={22} className="text-gray-300 shrink-0" />}
+                                <div className="min-w-0 flex-1">
+                                  <div className={`text-[14px] font-semibold truncate ${done ? 'text-gray-400 line-through' : 'text-gray-900'}`}>
+                                    {it.name || '이름 없음'}
+                                    {matured && <span className="ml-1.5 text-[11px] font-medium text-amber-600 bg-amber-50 rounded-md px-1.5 py-0.5 no-underline">만기 후 예치</span>}
+                                  </div>
+                                  <div className="text-[12px] text-gray-500 truncate">{it.route || '이체 경로 미입력'}</div>
+                                </div>
+                                <div className={`text-[14px] font-bold tabular-nums whitespace-nowrap ${done ? 'text-gray-400' : 'text-gray-900'}`}>{won(it.amount)}</div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Card>
+            </section>
+
+            {/* ------------------------ 적금 만기 타임라인 ------------------------ */}
+            <Card className="p-5 sm:p-6">
+              <SectionTitle
+                icon={PiggyBank}
+                title="적금 만기 타임라인 & 최종 수령액"
+                sub="원금 + 매칭금/장려금 + 세후이자 기준 예상 수령액"
+              />
+              {maturityList.length === 0 ? (
+                <div className="text-[13px] text-gray-500 py-4">만기일이 있는 적금이 없어요. 상세 편집 뷰에서 만기일을 입력하면 타임라인이 표시됩니다.</div>
+              ) : (
+                <>
+                  <div className="relative h-[76px] mb-5 mx-3 sm:mx-8">
+                    <div className="absolute left-0 right-0 top-[35px] h-1.5 rounded-full bg-gray-100" />
+                    {[{ key: 'today', pos: 0, label: '2026.12 시작', color: '#191F28', top: true }]
+                      .concat(maturityList.map((m, i) => ({ key: m.item.id, pos: (m.M / timelineMax) * 100, label: `${m.item.name} · 20${idxShort(m.M)}`, color: '#3182F6', top: i % 2 === 1 })))
+                      .map((mk) => {
+                        const shift = mk.pos > 85 ? '-translate-x-full' : mk.pos < 15 ? '' : '-translate-x-1/2';
+                        return (
+                          <div key={mk.key} className="absolute top-0 bottom-0" style={{ left: `${mk.pos}%` }}>
+                            <div className="absolute top-[31px] -translate-x-1/2 w-3.5 h-3.5 rounded-full ring-4 ring-white" style={{ background: mk.color }} />
+                            <div className={`absolute ${mk.top ? 'top-0' : 'bottom-0'} ${shift} text-[12px] font-semibold text-gray-700 whitespace-nowrap`}>{mk.label}</div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {maturityList.map(({ item, M, payout, acc, dday }) => {
+                      const progress = payout.total > 0 ? (acc / payout.total) * 100 : 0;
+                      return (
+                        <div key={item.id} className="rounded-2xl border border-gray-100 p-4 bg-gradient-to-b from-white to-gray-50/60">
+                          <div className="flex items-start justify-between gap-2 mb-3">
+                            <div className="min-w-0">
+                              <div className="text-[15px] font-bold truncate">{item.name}</div>
+                              <div className="text-[12px] text-gray-500">{item.productType} · 연 {pct1(item.rate)}</div>
+                            </div>
+                            <span className="shrink-0 text-[13px] font-extrabold text-[#3182F6] bg-blue-50 rounded-xl px-2.5 py-1 tabular-nums">
+                              {dday === null ? '-' : dday > 0 ? `D-${num(dday)}` : dday === 0 ? 'D-Day' : `D+${num(-dday)}`}
+                            </span>
+                          </div>
+                          <div className="text-[12px] text-gray-500">만기 예상 수령액</div>
+                          <div className="text-[24px] font-extrabold tracking-tight tabular-nums mb-2">{won(payout.total)}</div>
+                          <ProgressBar value={progress} height="h-2" />
+                          <div className="flex justify-between text-[12px] text-gray-500 mt-1.5 mb-3">
+                            <span>현재 쌓인 금액 {won(acc)}</span>
+                            <span className="tabular-nums">{pct1(progress)}</span>
+                          </div>
+                          <div className="space-y-1 text-[13px]">
+                            <div className="flex justify-between"><span className="text-gray-500">만기일</span><span className="tabular-nums">{formatDate(item.maturity)} (남은 납입 {M}회)</span></div>
+                            <div className="flex justify-between"><span className="text-gray-500">납입 원금</span><span className="tabular-nums">{won(payout.principal)}</span></div>
+                            {payout.matching > 0 && <div className="flex justify-between"><span className="text-gray-500">매칭금 ({pct1(item.extra)})</span><span className="tabular-nums text-emerald-600">+{won(payout.matching)}</span></div>}
+                            {payout.subsidy > 0 && <div className="flex justify-between"><span className="text-gray-500">저축장려금 ({pct1(item.extra)})</span><span className="tabular-nums text-emerald-600">+{won(payout.subsidy)}</span></div>}
+                            <div className="flex justify-between"><span className="text-gray-500">{isTaxFree(item) ? '이자(비과세)' : '세후 이자'}</span><span className="tabular-nums text-emerald-600">+{won(payout.interest)}</span></div>
+                            {isSubsidy(item) && (
+                              <div className="flex justify-between pt-1 border-t border-gray-100 mt-1"><span className="text-gray-500">일반적금 환산 금리</span><span className="font-semibold tabular-nums">연 약 {pct1(payout.equivRate)}</span></div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+              {noMaturitySavings.length > 0 && (
+                <div className="mt-4 text-[13px] text-gray-500 flex items-start gap-1.5">
+                  <Info size={14} className="mt-0.5 shrink-0" />
+                  <span>만기 없이 계속 적립: {noMaturitySavings.map((i) => `${i.name || '이름 없음'}(${man(toNum(i.seed) + ((checkedByItem[i.id] && checkedByItem[i.id].toItem) || 0))} 적립)`).join(', ')}</span>
+                </div>
+              )}
+            </Card>
+
+            {/* --------------------- 인사이트 + 목표 역산 --------------------- */}
+            <section className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+              <Card className="p-5 sm:p-6 lg:col-span-3">
+                <SectionTitle icon={Lightbulb} title="자동 진단 코멘트" sub="현재 배분 비중과 만기 일정을 분석한 맞춤 인사이트" />
+                <div className="space-y-3">
+                  {insights.map((ins, i) => {
+                    const Icon = ins.icon;
+                    return (
+                      <div key={i} className="flex gap-3 p-4 rounded-2xl bg-gray-50">
+                        <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${toneStyle[ins.tone]}`}>
+                          <Icon size={18} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[15px] font-bold leading-snug">{ins.title}</div>
+                          <div className="text-[13px] text-gray-600 mt-1 leading-relaxed">{ins.body}</div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {salary > 0 && (
+                  <div className="mt-4">
+                    <div className="flex h-3 rounded-full overflow-hidden gap-[2px] bg-gray-100">
+                      {CAT_ORDER.map((c) => (
+                        <div key={c} style={{ width: `${Math.min(100, pctOfSalary(totals[c].amount))}%`, background: CATS[c].color }} />
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[12px] text-gray-600">
+                      {CAT_ORDER.map((c) => (
+                        <span key={c} className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm" style={{ background: CATS[c].color }} />
+                          {CATS[c].label} {pct1(pctOfSalary(totals[c].amount))} (목표 {pct1(data.catTargets[c])})
+                        </span>
+                      ))}
+                      {remaining !== 0 && <span className={remaining < 0 ? 'text-rose-500 font-semibold' : 'text-gray-500'}>{remaining < 0 ? `초과 ${won(-remaining)}` : `미배분 ${won(remaining)}`}</span>}
+                    </div>
+                  </div>
+                )}
+              </Card>
+
+              <Card className="p-5 sm:p-6 lg:col-span-2 flex flex-col">
+                <SectionTitle icon={Target} title="목표 역산 시뮬레이터" sub="목표 금액·시점을 바꾸면 필요한 조정을 역제안합니다" />
+                <div className="grid grid-cols-1 gap-3 mb-4">
+                  <label className="block">
+                    <span className="text-[12px] text-gray-500">목표 금액</span>
+                    <div className="flex items-center h-11 px-3 rounded-xl bg-gray-50 border border-gray-100 focus-within:ring-2 focus-within:ring-blue-300">
+                      <MoneyInput value={data.goalAmount} onChange={(v) => patch({ goalAmount: v })} className="flex-1 bg-transparent outline-none text-[15px] font-bold tabular-nums" />
+                      <span className="text-[13px] text-gray-500">원</span>
+                    </div>
+                  </label>
+                  <div>
+                    <span className="text-[12px] text-gray-500">목표 시점</span>
+                    <div className="flex gap-2">
+                      <select
+                        value={(data.goalMonth || '2027-12').slice(0, 4)}
+                        onChange={(e) => patch({ goalMonth: `${e.target.value}-${(data.goalMonth || '2027-12').slice(5, 7)}` })}
+                        className="flex-1 h-11 px-3 rounded-xl bg-gray-50 border border-gray-100 text-[15px] font-semibold outline-none focus:ring-2 focus:ring-blue-300"
+                      >
+                        {Array.from({ length: 10 }, (_, i) => 2026 + i).map((y) => <option key={y} value={y}>{y}년</option>)}
+                      </select>
+                      <select
+                        value={(data.goalMonth || '2027-12').slice(5, 7)}
+                        onChange={(e) => patch({ goalMonth: `${(data.goalMonth || '2027-12').slice(0, 4)}-${e.target.value}` })}
+                        className="flex-1 h-11 px-3 rounded-xl bg-gray-50 border border-gray-100 text-[15px] font-semibold outline-none focus:ring-2 focus:ring-blue-300"
+                      >
+                        {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map((m) => <option key={m} value={m}>{Number(m)}월</option>)}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {!goalIdxValid || goal <= 0 ? (
+                  <div className="rounded-2xl bg-amber-50 text-amber-800 p-4 text-[13px]">목표 금액과 2026년 12월 이후의 목표 시점을 설정해 주세요.</div>
+                ) : reverse.gap > 0 ? (
+                  <div className="rounded-2xl bg-[#191F28] text-white p-5 flex-1">
+                    <div className="text-[12px] text-gray-400 mb-1">{idxLabel(goalIdx)} 예상 자산 {won(reverse.projected)} · 부족 {won(reverse.gap)}</div>
+                    {reverse.possibleByExpense ? (
+                      <p className="text-[16px] font-bold leading-relaxed">
+                        목표를 제때 달성하려면 지출 비중을 현재 <span className="text-rose-300">{pct1(expensePct)}</span>에서 <span className="text-emerald-300">{pct1(reverse.newExpensePct)}</span>로 줄이고, 월 저축·투자를 <span className="text-sky-300">{man(reverse.monthlyNeed)}</span> 늘려야 합니다.
+                      </p>
+                    ) : (
+                      <p className="text-[16px] font-bold leading-relaxed">
+                        지출을 모두 줄여도 월 <span className="text-sky-300">{man(reverse.monthlyNeed)}</span>의 추가 납입이 필요해요. 수입을 늘리거나 목표 시점을 조정해 주세요.
+                      </p>
+                    )}
+                    <div className="mt-4 grid grid-cols-2 gap-3 text-[13px]">
+                      <div className="bg-white/10 rounded-xl p-3">
+                        <div className="text-gray-400 text-[12px]">필요 월 저축·투자</div>
+                        <div className="font-bold tabular-nums">{won(reverse.newSaveInvest)}</div>
+                        <div className="text-gray-400 text-[12px]">비중 {pct1(reverse.newSaveInvestPct)}</div>
+                      </div>
+                      <div className="bg-white/10 rounded-xl p-3">
+                        <div className="text-gray-400 text-[12px]">허용 월 지출</div>
+                        <div className="font-bold tabular-nums">{won(Math.max(0, reverse.newExpense))}</div>
+                        <div className="text-gray-400 text-[12px]">현재 {won(totals.expense.amount)}</div>
+                      </div>
+                    </div>
+                    {reachIdx >= 0 && (
+                      <div className="mt-3 text-[13px] text-gray-300 flex items-center gap-1">
+                        <ChevronRight size={14} /> 지금 페이스면 {idxLabel(reachIdx)}에 도달해요.
+                      </div>
+                    )}
+                    <div className="mt-2 text-[11px] text-gray-500">추가 납입분은 연 {pct1(data.reinvestRate)} 예치(세후) 기준으로 보수적으로 계산</div>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl bg-emerald-50 p-5 flex-1">
+                    <div className="text-[12px] text-emerald-700 mb-1">{idxLabel(goalIdx)} 예상 자산 {won(reverse.projected)}</div>
+                    <p className="text-[16px] font-bold text-emerald-900 leading-relaxed">
+                      현재 페이스로 목표를 {won(-reverse.gap)} 초과 달성할 수 있어요.
+                      {reachIdx >= 0 && reachIdx < goalIdx && ` 목표 시점보다 ${goalIdx - reachIdx}개월 빠른 ${idxLabel(reachIdx)}에 도달합니다.`}
+                    </p>
+                    <p className="text-[13px] text-emerald-800 mt-2">
+                      여유 자금 기준으로 월 지출을 최대 {man(reverse.surplusMonthly)}까지 늘려도(지출 비중 {pct1(pctOfSalary(totals.expense.amount + reverse.surplusMonthly))}) 목표 달성이 가능해요. 목표를 더 높여 보는 것도 방법이에요.
+                    </p>
+                  </div>
+                )}
+              </Card>
+            </section>
+          </>
+        ) : view === 'tracker' ? (
+          /* ======================= 월별 결산 & 행동 트래커 ======================= */
+          (() => {
+            const recorded = trackRows.filter((r) => r.actual !== null);
+            const latest = recorded.length ? recorded[recorded.length - 1] : null;
+            const allTasks = trackRows.reduce((acc, r) => acc.concat(r.tasks), []);
+            const doneTasks = allTasks.filter((t) => t.status === 'done').length;
+            const carryTasks = allTasks.filter((t) => t.status === 'carry').length;
+            const taskRate = allTasks.length ? (doneTasks / allTasks.length) * 100 : 0;
+            const dec = trackByKey['2027-12'];
+            const now = new Date();
+            const nowKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+            const anyOverride = trackRows.some((r) => !r.isAuto);
+            const cellCls = 'w-full bg-transparent px-2 py-1.5 rounded-lg outline-none hover:bg-gray-100 focus:bg-white focus:ring-2 focus:ring-blue-300';
+            return (
+              <>
+                {/* 요약 카드 */}
+                <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                  <Card className="p-5">
+                    <div className="text-[13px] text-gray-500 mb-3">최근 결산</div>
+                    {latest ? (
+                      <>
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-[28px] font-extrabold tracking-tight tabular-nums">{pct1(latest.rate)}</span>
+                          <span className={`text-[12px] font-bold px-2 py-0.5 rounded-lg ${rateBadge(latest.rate)}`}>{Number(latest.key.slice(5))}월</span>
+                        </div>
+                        <div className={`text-[13px] tabular-nums ${latest.diff >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>
+                          목표 대비 {latest.diff >= 0 ? '+' : '-'}{won(Math.abs(latest.diff))}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="text-[22px] font-extrabold tracking-tight text-gray-400">아직 기록 없음</div>
+                        <div className="text-[13px] text-gray-500">매월 {payDay}일 실제 자산을 입력하세요</div>
+                      </>
+                    )}
+                  </Card>
+                  <Card className="p-5">
+                    <div className="text-[13px] text-gray-500 mb-3">결산 기록 현황</div>
+                    <div className="text-[28px] font-extrabold tracking-tight tabular-nums">{recorded.length} / 12개월</div>
+                    <div className="mt-2"><ProgressBar value={(recorded.length / 12) * 100} color={ACTUAL_COLOR} /></div>
+                  </Card>
+                  <Card className="p-5">
+                    <div className="text-[13px] text-gray-500 mb-3">행동 목표 완료율</div>
+                    <div className="text-[28px] font-extrabold tracking-tight tabular-nums">{pct1(taskRate)}</div>
+                    <div className="text-[13px] text-gray-500">완료 {doneTasks} · 이월 {carryTasks} · 전체 {allTasks.length}개</div>
+                  </Card>
+                  <Card className="p-5">
+                    <div className="text-[13px] text-gray-500 mb-3">2027년 12월 목표 자산</div>
+                    <div className="text-[28px] font-extrabold tracking-tight tabular-nums">{man(dec.target)}</div>
+                    <div className="text-[13px] text-gray-500">
+                      최종 목표 {man(goal)} 대비 {goal > 0 ? pct1((dec.target / goal) * 100) : '-'}{anyOverride ? ' · 수정·재조정 반영' : ''}
+                    </div>
+                  </Card>
+                </section>
+
+                {/* 12개월 진척률 스트립 */}
+                <Card className="p-5 sm:p-6">
+                  <SectionTitle
+                    icon={ClipboardCheck}
+                    title={latest ? `${recorded.length}개월 기록, 최근 진척률 ${pct1(latest.rate)}` : '월별 결산 & 행동 트래커'}
+                    sub={`매월 ${payDay}일(월급날) 목표 자산과 실제 자산을 비교하고 행동 목표를 관리합니다`}
+                    right={(
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-2 h-9 pl-3 pr-2 rounded-xl bg-gray-50 border border-gray-100 text-[13px] text-gray-600 focus-within:ring-2 focus-within:ring-blue-300">
+                          결산 기준일(월급날)
+                          <select
+                            id="payday-tracker"
+                            value={payDay}
+                            onChange={(e) => patch({ payDay: Number(e.target.value) })}
+                            className="bg-transparent font-bold text-gray-900 outline-none"
+                          >
+                            {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => <option key={d} value={d}>매월 {d}일</option>)}
+                          </select>
+                        </label>
+                        {anyOverride && (
+                          <button onClick={resetTargets} className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-[13px] font-medium bg-gray-50 hover:bg-gray-100 text-gray-700">
+                            <RotateCcw size={14} /> 목표 자산 자동값으로 복원
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  />
+                  <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-12 gap-2">
+                    {trackRows.map((r) => (
+                      <div key={r.key} className={`rounded-2xl p-2.5 text-center ${rateBadge(r.rate)} ${r.key === nowKey ? 'ring-2 ring-[#3182F6]' : ''}`}>
+                        <div className="text-[12px] font-semibold opacity-80">{Number(r.key.slice(5))}월</div>
+                        <div className="text-[15px] font-extrabold tabular-nums">{r.rate === null ? '-' : `${Math.round(r.rate)}%`}</div>
+                        <div className="text-[11px] h-4">{r.memo ? '메모' : r.rebased ? '재조정' : ''}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3 text-[12px] text-gray-500">
+                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />100% 이상</span>
+                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-amber-400" />95~99%</span>
+                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-rose-400" />95% 미만</span>
+                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-gray-200" />미기록</span>
+                  </div>
+                </Card>
+
+                {/* 월별 결산 표 */}
+                <Card className="p-0 overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[1180px] text-[13px] border-collapse">
+                      <thead>
+                        <tr className="bg-gray-50 text-gray-500 text-[12px]">
+                          {['기준일', '목표 자산(원)', '실제 자산(원)', '진척률', '증감액(원) · 목표 재조정', '증감 이슈(메모)', '행동 목표 & 상태'].map((h, i) => (
+                            <th key={h} className={`px-2 py-2.5 font-semibold text-left whitespace-nowrap border-b border-gray-100 ${i === 0 ? 'pl-5' : ''} ${i === 2 ? 'bg-violet-50 text-violet-700' : ''}`}>{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {trackRows.map((r) => (
+                          <tr key={r.key} className={`border-b border-gray-100 align-top ${r.key === nowKey ? 'bg-blue-50/30' : ''}`}>
+                            <td className="pl-5 pr-2 py-3 whitespace-nowrap">
+                              <div className="font-bold text-[14px]">{Number(r.key.slice(5))}월 결산</div>
+                              <div className="text-[12px] text-gray-500 tabular-nums">{payDayLabel(r.key, payDay)}</div>
+                              {r.rebased && <span className="inline-block mt-1 text-[11px] font-semibold text-violet-700 bg-violet-50 rounded-md px-1.5 py-0.5">재조정 기준월</span>}
+                            </td>
+                            <td className="px-1 py-2 w-[160px]">
+                              <MoneyInput value={r.target} onChange={(v) => patchMonth(r.key, { target: v })} className={`${cellCls} text-right tabular-nums font-semibold`} />
+                              <div className="text-[11px] px-2 mt-0.5 flex flex-col items-end whitespace-nowrap">
+                                {r.isAuto ? (
+                                  <span className="text-gray-400">시뮬레이션 자동값</span>
+                                ) : (
+                                  <>
+                                    <span className="text-violet-600 font-semibold">수정·재조정됨</span>
+                                    <button onClick={() => patchMonth(r.key, { target: null })} className="text-gray-400 underline underline-offset-2 hover:text-gray-700">자동값 {man(r.autoTarget)}으로</button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-1 py-2 w-[160px] bg-violet-50/40">
+                              <OptionalMoneyInput value={r.actual} onChange={(v) => patchMonth(r.key, { actual: v })} placeholder={`${payDay}일 기준 입력`} className={`${cellCls} text-right tabular-nums font-bold text-violet-800`} />
+                            </td>
+                            <td className="px-2 py-3 w-[90px]">
+                              <span className={`inline-flex px-2 py-1 rounded-lg text-[12px] font-bold tabular-nums ${rateBadge(r.rate)}`}>{r.rate === null ? '-' : pct1(r.rate)}</span>
+                            </td>
+                            <td className="px-2 py-3 w-[150px] text-right tabular-nums font-semibold whitespace-nowrap">
+                              {r.diff === null ? <span className="text-gray-300">-</span> : (
+                                <span className={r.diff >= 0 ? 'text-emerald-600' : 'text-rose-500'}>{r.diff >= 0 ? '+' : '-'}{won(Math.abs(r.diff))}</span>
+                              )}
+                              {r.diff !== null && r.diff < 0 && r.key !== '2027-12' && (
+                                <div className="mt-1.5">
+                                  <button
+                                    onClick={() => rebaseline(r.key)}
+                                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[12px] font-semibold"
+                                    title="이 달 실제 자산을 기준으로 이후 목표 자산을 다시 계산"
+                                  >
+                                    <RefreshCw size={13} /> 목표 재조정
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-1 py-2 min-w-[200px]">
+                              <textarea
+                                value={r.memo}
+                                onChange={(e) => patchMonth(r.key, { memo: e.target.value })}
+                                rows={2}
+                                placeholder="예: 비상금 지출 -200만, 성과급 유입"
+                                className="w-full resize-y bg-transparent px-2 py-1.5 rounded-lg outline-none hover:bg-gray-100 focus:bg-white focus:ring-2 focus:ring-blue-300 text-[13px]"
+                              />
+                            </td>
+                            <td className="px-2 py-2 min-w-[380px]">
+                              <div className="space-y-1.5">
+                                {r.tasks.map((t) => (
+                                  <div key={t.id} className="flex items-center gap-1.5">
+                                    <input
+                                      value={t.text}
+                                      onChange={(e) => updateTaskText(r.key, t.id, e.target.value)}
+                                      className={`flex-1 bg-transparent px-2 py-1 rounded-lg outline-none hover:bg-gray-100 focus:bg-white focus:ring-2 focus:ring-blue-300 ${t.status === 'done' ? 'line-through text-gray-400' : t.status === 'carry' ? 'text-amber-700' : t.fromId ? 'text-amber-800 font-medium' : ''}`}
+                                    />
+                                    <div className="flex bg-gray-50 rounded-lg p-0.5 shrink-0">
+                                      {TASK_STATUS.map((s) => (
+                                        <button
+                                          key={s.key}
+                                          onClick={() => setTaskStatus(r.key, t.id, s.key)}
+                                          className={`px-2 h-7 rounded-md text-[12px] font-semibold transition ${t.status === s.key ? s.on : s.off}`}
+                                        >
+                                          {s.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                    <button onClick={() => removeTask(r.key, t.id)} className="p-1.5 rounded-md text-gray-300 hover:text-rose-500 hover:bg-rose-50" aria-label="행동 목표 삭제">
+                                      <Trash2 size={13} />
+                                    </button>
+                                  </div>
+                                ))}
+                                <form onSubmit={(e) => { e.preventDefault(); addTask(r.key); }} className="flex gap-1.5">
+                                  <input
+                                    id={`task-new-${r.key}`}
+                                    value={newTask[r.key] || ''}
+                                    onChange={(e) => setNewTask((s) => ({ ...s, [r.key]: e.target.value }))}
+                                    placeholder="행동 목표 추가 후 Enter"
+                                    className="flex-1 h-8 px-2 rounded-lg bg-gray-50 border border-gray-100 text-[13px] outline-none focus:ring-2 focus:ring-blue-300"
+                                  />
+                                  <button type="submit" className="h-8 px-2.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600" aria-label="행동 목표 추가">
+                                    <Plus size={14} />
+                                  </button>
+                                </form>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-5 sm:px-6 py-4 border-t border-gray-100 text-[12px] text-gray-500 space-y-1">
+                    <p>· 목표 자산은 시뮬레이션 예측치(해당 월 납입 후 기준)가 자동으로 들어가며, 직접 고치면 '수정됨'으로 표시돼요.</p>
+                    <p>· 행동 목표를 [이월]로 바꾸면 다음 달 목록 맨 위에 "[이월] 항목명"이 자동으로 추가되고, 다시 바꾸면 손대지 않은 복제본은 지워져요.</p>
+                    <p>· [목표 재조정]은 그 달 부족액만큼 이후 달 목표를 일괄 낮춰, 실제 자산에서 계획한 월 적립 속도로 다시 출발하는 곡선을 만들어요.</p>
+                  </div>
+                </Card>
+              </>
+            );
+          })()
+        ) : (
+          /* ============================ 상세 편집 뷰 ============================ */
+          <>
+            <Card className="p-5 sm:p-6">
+              <SectionTitle icon={Wallet} title="월 고정 수입 & 기본 설정" sub="입력 즉시 대시보드 전체에 반영되고 브라우저에 자동 저장됩니다" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <label className="block">
+                  <span className="text-[12px] text-gray-500">월급날 (결산 기준일)</span>
+                  <select
+                    id="payday-editor"
+                    value={payDay}
+                    onChange={(e) => patch({ payDay: Number(e.target.value) })}
+                    className="w-full h-11 px-3 rounded-xl bg-gray-50 border border-gray-100 outline-none text-[15px] font-bold focus:ring-2 focus:ring-blue-300"
+                  >
+                    {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => <option key={d} value={d}>매월 {d}일</option>)}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="text-[12px] text-[#3182F6] font-semibold">보증금 시드머니 (월세·전세)</span>
+                  <div className="flex items-center h-11 px-3 rounded-xl bg-blue-50 border border-blue-100 focus-within:ring-2 focus-within:ring-blue-300">
+                    <MoneyInput value={data.depositSeed} onChange={(v) => patch({ depositSeed: v })} className="flex-1 bg-transparent outline-none text-[15px] font-bold tabular-nums" />
+                    <span className="text-[13px] text-gray-500">원</span>
+                  </div>
+                </label>
+                <label className="block">
+                  <span className="text-[12px] text-[#3182F6] font-semibold">기존 보유 현금/비상금 시드머니</span>
+                  <div className="flex items-center h-11 px-3 rounded-xl bg-blue-50 border border-blue-100 focus-within:ring-2 focus-within:ring-blue-300">
+                    <MoneyInput value={data.cashSeed} onChange={(v) => patch({ cashSeed: v })} className="flex-1 bg-transparent outline-none text-[15px] font-bold tabular-nums" />
+                    <span className="text-[13px] text-gray-500">원</span>
+                  </div>
+                </label>
+                <label className="block">
+                  <span className="text-[12px] text-gray-500">월급 (월 고정 수입)</span>
+                  <div className="flex items-center h-11 px-3 rounded-xl bg-gray-50 border border-gray-100 focus-within:ring-2 focus-within:ring-blue-300">
+                    <MoneyInput value={data.salary} onChange={(v) => patch({ salary: v })} className="flex-1 bg-transparent outline-none text-[15px] font-bold tabular-nums" />
+                    <span className="text-[13px] text-gray-500">원</span>
+                  </div>
+                </label>
+                <label className="block">
+                  <span className="text-[12px] text-gray-500">입금 은행</span>
+                  <input value={data.salaryBank} onChange={(e) => patch({ salaryBank: e.target.value })} placeholder="예: OO은행" className="w-full h-11 px-3 rounded-xl bg-gray-50 border border-gray-100 outline-none text-[15px] focus:ring-2 focus:ring-blue-300" />
+                </label>
+                <label className="block">
+                  <span className="text-[12px] text-gray-500">보너스·비정기 수입 (연간, 비상금 배분)</span>
+                  <div className="flex items-center h-11 px-3 rounded-xl bg-gray-50 border border-gray-100 focus-within:ring-2 focus-within:ring-blue-300">
+                    <MoneyInput value={data.bonus} onChange={(v) => patch({ bonus: v })} className="flex-1 bg-transparent outline-none text-[15px] font-bold tabular-nums" />
+                    <span className="text-[13px] text-gray-500">원</span>
+                  </div>
+                </label>
+                <label className="block">
+                  <span className="text-[12px] text-gray-500">만기 후 예치 금리 (연 %, CMA)</span>
+                  <NumberInput value={data.reinvestRate} onChange={(v) => patch({ reinvestRate: v })} className="w-full h-11 px-3 rounded-xl bg-gray-50 border border-gray-100 outline-none text-[15px] font-bold focus:ring-2 focus:ring-blue-300" />
+                </label>
+              </div>
+            </Card>
+
+            <Card className="p-0 overflow-hidden">
+              <div className="px-5 sm:px-6 pt-5 sm:pt-6">
+                <SectionTitle
+                  icon={Table2}
+                  title="월급 배분 상세표"
+                  sub="셀을 클릭해 바로 수정하세요. 혜택(%)은 정부장려금형=저축장려금률, 매칭형=원금 매칭비율입니다."
+                />
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[1280px] text-[13px] border-collapse">
+                  <thead>
+                    <tr className="bg-gray-50 text-gray-500 text-[12px]">
+                      {['분류', '세부항목', '현재 시드머니(원)', '월 배분금액', '목표비중(%)', '실제비중', '이체경로', '만기일', '상품유형', '적용이율·수익률(%)', '혜택(%)', '비고', ''].map((h, i) => (
+                        <th key={i} className={`px-2 py-2.5 font-semibold text-left whitespace-nowrap border-b border-gray-100 ${i === 0 ? 'pl-5' : ''} ${i === 2 ? 'bg-blue-50 text-[#3182F6]' : ''}`}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {CAT_ORDER.map((cat) => {
+                      const rows = data.items.filter((i) => i.category === cat);
+                      const cellCls = 'w-full bg-transparent px-2 py-1.5 rounded-lg outline-none hover:bg-gray-100 focus:bg-white focus:ring-2 focus:ring-blue-300';
+                      return (
+                        <React.Fragment key={cat}>
+                          {rows.map((it) => (
+                            <tr key={it.id} className="border-b border-gray-50 hover:bg-gray-50/50">
+                              <td className="pl-4 pr-1 py-1">
+                                <select value={it.category} onChange={(e) => changeCategory(it.id, e.target.value)} className={`${cellCls} font-semibold ${CATS[it.category].text}`}>
+                                  {CAT_ORDER.map((c) => <option key={c} value={c}>{CATS[c].label}</option>)}
+                                </select>
+                              </td>
+                              <td className="px-1 py-1 min-w-[140px]"><input value={it.name} placeholder="항목명" onChange={(e) => updateItem(it.id, 'name', e.target.value)} className={`${cellCls} font-semibold`} /></td>
+                              <td className="px-1 py-1 w-[150px] bg-blue-50/50">
+                                {it.category === 'expense' ? <span className="px-2 text-gray-300">-</span> : <MoneyInput value={it.seed} onChange={(v) => updateItem(it.id, 'seed', v)} placeholder="0 (입력)" className={`${cellCls} text-right tabular-nums font-semibold text-[#1B64DA]`} />}
+                              </td>
+                              <td className="px-1 py-1 w-[130px]"><MoneyInput value={it.amount} onChange={(v) => updateItem(it.id, 'amount', v)} className={`${cellCls} text-right tabular-nums`} /></td>
+                              <td className="px-1 py-1 w-[90px]"><NumberInput value={it.weight} onChange={(v) => updateItem(it.id, 'weight', v)} step="1" className={`${cellCls} text-right tabular-nums`} /></td>
+                              <td className="px-2 py-1 w-[80px] text-right tabular-nums text-gray-500 whitespace-nowrap">{pct1(pctOfSalary(toNum(it.amount)))}</td>
+                              <td className="px-1 py-1 min-w-[130px]"><input value={it.route} placeholder="예: A은행→B증권" onChange={(e) => updateItem(it.id, 'route', e.target.value)} className={cellCls} /></td>
+                              <td className="px-1 py-1 w-[150px]">
+                                {it.category === 'saving' ? (
+                                  <div className="flex items-center gap-1">
+                                    <input type="date" value={it.maturity || ''} onChange={(e) => updateItem(it.id, 'maturity', e.target.value)} className={`${cellCls} tabular-nums`} />
+                                    {it.maturity && (
+                                      <button onClick={() => updateItem(it.id, 'maturity', '')} className="p-1 rounded-md hover:bg-gray-100" title="만기 없음으로 변경"><X size={13} className="text-gray-400" /></button>
+                                    )}
+                                  </div>
+                                ) : <span className="px-2 text-gray-300">-</span>}
+                                {it.category === 'saving' && !it.maturity && <div className="px-2 text-[11px] text-gray-400">없음(지속)</div>}
+                                {it.category === 'saving' && it.maturity && maturityIdx(it) !== null && maturityIdx(it) <= 0 && <div className="px-2 text-[11px] text-amber-600">만기 경과 → 지속 적립으로 계산</div>}
+                              </td>
+                              <td className="px-1 py-1 min-w-[170px]">
+                                <select value={it.productType} onChange={(e) => updateItem(it.id, 'productType', e.target.value)} className={cellCls}>
+                                  {PRODUCT_TYPES[it.category].map((p) => <option key={p} value={p}>{p}</option>)}
+                                </select>
+                              </td>
+                              <td className="px-1 py-1 w-[110px]">
+                                {it.category === 'expense' ? <span className="px-2 text-gray-300">-</span> : <NumberInput value={it.rate} onChange={(v) => updateItem(it.id, 'rate', v)} min="-100" className={`${cellCls} text-right tabular-nums`} />}
+                              </td>
+                              <td className="px-1 py-1 w-[90px]">
+                                {isSubsidy(it) || isMatching(it) ? <NumberInput value={it.extra} onChange={(v) => updateItem(it.id, 'extra', v)} className={`${cellCls} text-right tabular-nums`} /> : <span className="px-2 text-gray-300">-</span>}
+                              </td>
+                              <td className="px-1 py-1 min-w-[150px]"><input value={it.note} placeholder="메모" onChange={(e) => updateItem(it.id, 'note', e.target.value)} className={cellCls} /></td>
+                              <td className="px-2 py-1 w-[44px]">
+                                <button onClick={() => removeItem(it.id)} className="p-2 rounded-lg hover:bg-rose-50 text-gray-400 hover:text-rose-500" title="항목 삭제" aria-label={`${it.name} 삭제`}>
+                                  <Trash2 size={15} />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                          {cat === 'saving' && (
+                            <tr className="border-b border-gray-50 bg-amber-50/40">
+                              <td className="pl-6 pr-1 py-1 font-semibold text-amber-600">현금</td>
+                              <td className="px-3 py-1 font-semibold whitespace-nowrap">기존 보유 현금/비상금</td>
+                              <td className="px-1 py-1 bg-blue-50/50">
+                                <MoneyInput value={data.cashSeed} onChange={(v) => patch({ cashSeed: v })} placeholder="0 (입력)" className={`${cellCls} text-right tabular-nums font-semibold text-[#1B64DA]`} />
+                              </td>
+                              <td colSpan={10} className="px-3 py-1 text-[12px] text-gray-500">특정 통장에 묶이지 않은 현금. 월 납입 없이 연 {pct1(data.reinvestRate)} 예치 금리로 운용하는 것으로 계산해요.</td>
+                            </tr>
+                          )}
+                          {cat === 'saving' && (
+                            <tr className="border-b border-gray-50 bg-gray-50/60">
+                              <td className="pl-6 pr-1 py-1 font-semibold text-gray-500">보증금</td>
+                              <td className="px-3 py-1 font-semibold whitespace-nowrap">보증금 (월세·전세)</td>
+                              <td className="px-1 py-1 bg-blue-50/50">
+                                <MoneyInput value={data.depositSeed} onChange={(v) => patch({ depositSeed: v })} placeholder="0 (입력)" className={`${cellCls} text-right tabular-nums font-semibold text-[#1B64DA]`} />
+                              </td>
+                              <td colSpan={10} className="px-3 py-1 text-[12px] text-gray-500">돌려받을 보증금. 이자 없이 금액 그대로 자산에 포함해요.</td>
+                            </tr>
+                          )}
+                          <tr className={`${CATS[cat].soft} border-b border-gray-100`}>
+                            <td className="pl-5 pr-2 py-2.5 font-bold whitespace-nowrap" colSpan={2}>
+                              <div className="flex items-center gap-3">
+                                <span className={CATS[cat].text}>[{CATS[cat].label}] 소계</span>
+                                <button onClick={() => addItem(cat)} className="inline-flex items-center gap-1 text-[12px] font-semibold text-gray-600 bg-white rounded-lg px-2 py-1 shadow-sm hover:text-gray-900">
+                                  <Plus size={13} /> 항목 추가
+                                </button>
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-bold tabular-nums whitespace-nowrap text-[#1B64DA]">
+                              {cat === 'expense' ? '-' : won(totals[cat].seed + (cat === 'saving' ? cashSeed + depositSeed : 0))}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-bold tabular-nums whitespace-nowrap">{won(totals[cat].amount)}</td>
+                            <td className="px-1 py-1">
+                              <div className="flex items-center gap-1">
+                                <NumberInput value={data.catTargets[cat]} onChange={(v) => patch({ catTargets: { ...data.catTargets, [cat]: v } })} step="1" className={`${'w-full bg-white/70 px-2 py-1.5 rounded-lg outline-none focus:ring-2 focus:ring-blue-300'} text-right font-bold tabular-nums`} />
+                              </div>
+                              <div className="text-[11px] text-gray-500 text-right pr-1">항목합 {pct1(totals[cat].weight)}</div>
+                            </td>
+                            <td className={`px-2 py-2.5 text-right font-bold tabular-nums whitespace-nowrap ${pctOfSalary(totals[cat].amount) > toNum(data.catTargets[cat]) && cat === 'expense' ? 'text-rose-500' : ''}`}>{pct1(pctOfSalary(totals[cat].amount))}</td>
+                            <td colSpan={7} className="px-3 py-2.5 text-[12px] text-gray-500">{cat === 'saving' && cashSeed + depositSeed > 0 ? `시드머니 소계에 현금/비상금 ${won(cashSeed)}, 보증금 ${won(depositSeed)} 포함` : ''}</td>
+                          </tr>
+                        </React.Fragment>
+                      );
+                    })}
+                    <tr className="bg-gray-900 text-white">
+                      <td className="pl-5 pr-2 py-3 font-bold" colSpan={2}>전체 합계</td>
+                      <td className="px-3 py-3 text-right font-extrabold tabular-nums whitespace-nowrap text-sky-300">{won(seedTotal)}</td>
+                      <td className="px-3 py-3 text-right font-bold tabular-nums whitespace-nowrap">{won(allocated)}</td>
+                      <td className="px-3 py-3 text-right tabular-nums">{pct1(CAT_ORDER.reduce((s, c) => s + toNum(data.catTargets[c]), 0))}</td>
+                      <td className="px-2 py-3 text-right font-bold tabular-nums">{pct1(pctOfSalary(allocated))}</td>
+                      <td colSpan={7} className="px-3 py-3 text-gray-300 text-[12px]">현재 시드머니 총합 = 저축·투자 항목별 기초 누적액 + 기존 보유 현금/비상금 + 보증금</td>
+                    </tr>
+                    <tr className={remaining < 0 ? 'bg-rose-50' : 'bg-emerald-50'}>
+                      <td className="pl-5 pr-2 py-3 font-bold" colSpan={2}>{remaining < 0 ? '월급 대비 초과액' : '월급 대비 미배분 잔액'}</td>
+                      <td />
+                      <td className={`px-3 py-3 text-right font-extrabold tabular-nums whitespace-nowrap ${remaining < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>{remaining < 0 ? `-${won(-remaining)}` : won(remaining)}</td>
+                      <td colSpan={9} className="px-3 py-3 text-[12px] text-gray-600">월급 {won(salary)} − 배분 합계 {won(allocated)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div className="flex flex-wrap gap-2 px-5 sm:px-6 py-4 border-t border-gray-100">
+                {CAT_ORDER.map((c) => (
+                  <button key={c} onClick={() => addItem(c)} className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-[13px] font-semibold ${CATS[c].soft} ${CATS[c].text} hover:brightness-95`}>
+                    <Plus size={14} /> {CATS[c].label} 항목 추가
+                  </button>
+                ))}
+              </div>
+            </Card>
+
+            <Card className="p-5 sm:p-6">
+              <SectionTitle icon={Info} title="계산 방식 안내" />
+              <ul className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 text-[13px] text-gray-600 list-disc pl-5">
+                <li>시뮬레이션 기준은 2026년 12월(첫 납입 월)이며, 만기 월 직전까지 매월 납입한다고 가정합니다.</li>
+                <li>적금 이자는 적금 단리(납입 회차별 남은 기간)로 계산하고 일반 상품은 이자소득세 15.4%를 차감합니다.</li>
+                <li>정부장려금형: 이자 비과세 + 납입 원금 × 혜택(%) 저축장려금. 일반적금 환산 금리를 함께 표시합니다.</li>
+                <li>매칭형: 이자 비과세 + 납입 원금 × 혜택(%) 매칭금 (기본 100% = 원금 2배).</li>
+                <li>만기 없는 적금·CMA는 월복리 세후, 투자는 기대수익률 월복리(세전)로 계산합니다.</li>
+                <li>만기 수령액과 만기 이후 월 납입액, 기존 보유 현금/비상금은 설정한 예치 금리로 굴립니다.</li>
+                <li>현재 총 자산 = 현재 시드머니 총합(항목별 기초 누적액 + 현금/비상금 + 보증금) + 체크리스트에서 완료한 납입액입니다.</li>
+                <li>보증금은 이자 없이 금액 그대로 모든 시점의 자산에 포함됩니다.</li>
+                <li>만기 원금 = 현재 시드머니 + 만기까지 남은 개월 수 × 월 납입액. 매칭금·장려금·이자도 이 원금 기준으로 계산합니다.</li>
+              </ul>
+            </Card>
+          </>
+        )}
+
+        <footer className="text-center text-[12px] text-gray-400 pb-6 flex flex-col items-center gap-1">
+          <span className="inline-flex items-center gap-1"><Lock size={12} /> 입력한 데이터는 지금 이 기기·이 브라우저에만 저장되고, 링크를 공유한 사람을 포함해 누구에게도 전송되지 않습니다.</span>
+          <span>기기를 바꾸거나 브라우저 기록을 지우면 사라지니 [백업 저장]을 주기적으로 눌러 두세요. 금융 계산은 추정치이며 실제 상품 약관과 다를 수 있습니다.</span>
+        </footer>
+      </main>
+
+      {/* ------------------------------- 모달들 ------------------------------- */}
+      <Modal open={onboardOpen} onClose={markOnboarded} title="2027 재무 대시보드에 오신 걸 환영해요" wide>
+        <p className="text-[14px] text-gray-600 mb-3">월급 배분 기준을 관리하고, 목표 달성률과 미래 자산을 시뮬레이션하는 개인용 대시보드예요.</p>
+        <div className="rounded-2xl bg-emerald-50 text-emerald-900 p-4 mb-4 flex gap-3">
+          <Lock size={18} className="shrink-0 mt-0.5" />
+          <div className="text-[13px] leading-relaxed">
+            <div className="font-bold mb-0.5">내 데이터는 나만 볼 수 있어요</div>
+            입력한 금액과 기록은 서버가 아니라 <b>지금 쓰는 브라우저 안에만</b> 저장돼요. 이 링크를 보내 준 사람도, 같은 링크를 쓰는 다른 친구도 내 숫자를 볼 수 없어요.
+          </div>
+        </div>
+        <ol className="space-y-3 mb-5">
+          {[
+            ['월급과 배분 항목 입력', '[엑셀 상세 편집] 탭에서 월급·월급날, 저축·투자·지출 항목과 금액을 입력하세요.'],
+            ['시드머니와 상품 정보 입력', '통장·계좌별로 이미 모아 둔 금액(시드머니), 보유 현금, 보증금, 만기일, 금리·기대수익률을 넣으면 만기 수령액과 미래 자산이 계산돼요.'],
+            ['목표 설정 후 매달 체크·결산', '상단에 목표 금액(기본 2억 원)을 넣고, 월급날마다 체크리스트로 이체 완료를 표시한 뒤 [월별 결산] 탭에 실제 자산과 행동 목표를 기록하세요.'],
+          ].map(([t, d], i) => (
+            <li key={t} className="flex gap-3">
+              <span className="w-7 h-7 rounded-full bg-blue-50 text-[#3182F6] font-bold text-[13px] flex items-center justify-center shrink-0">{i + 1}</span>
+              <div>
+                <div className="text-[14px] font-bold">{t}</div>
+                <div className="text-[13px] text-gray-500">{d}</div>
+              </div>
+            </li>
+          ))}
+        </ol>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button onClick={() => { markOnboarded(); setHelpOpen(true); }} className="h-12 rounded-2xl bg-gray-100 hover:bg-gray-200 font-semibold text-[14px]">사용법 자세히 보기</button>
+          <button onClick={() => { markOnboarded(); setView('editor'); }} className="h-12 rounded-2xl bg-[#3182F6] hover:bg-[#1B64DA] text-white font-semibold text-[14px]">내 계획 입력 시작하기</button>
+        </div>
+        <button onClick={() => { setOnboardOpen(false); setImportError(''); setImportOpen(true); }} className="w-full mt-2 h-10 text-[13px] text-gray-500 hover:text-gray-800">백업 파일이 있다면 불러오기</button>
+      </Modal>
+
+      <Modal open={!!confirm} onClose={() => setConfirm(null)} title="빈 값으로 초기화할까요?">
+        <p className="text-[14px] text-gray-600 mb-5">
+          모든 항목·금액·체크·월별 결산 기록이 지워지고 빈 템플릿으로 바뀝니다. 되돌릴 수 없으니 필요하면 먼저 백업을 저장하세요.
+        </p>
+        <div className="grid grid-cols-3 gap-2">
+          <button onClick={() => setConfirm(null)} className="h-11 rounded-xl bg-gray-100 hover:bg-gray-200 font-semibold text-[14px]">취소</button>
+          <button onClick={exportJson} className="h-11 rounded-xl bg-gray-100 hover:bg-gray-200 font-semibold text-[14px]">먼저 백업</button>
+          <button onClick={() => applyReset(confirm)} className="h-11 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-semibold text-[14px]">초기화</button>
+        </div>
+      </Modal>
+
+      <Modal open={helpOpen} onClose={() => setHelpOpen(false)} title="사용설명서" wide>
+        <div className="space-y-5 text-[14px] text-gray-700 leading-relaxed">
+          <section className="rounded-2xl bg-emerald-50 text-emerald-900 p-4">
+            <h4 className="font-bold flex items-center gap-1.5 mb-1"><Lock size={15} /> 내 데이터는 나만 봐요</h4>
+            <ul className="list-disc pl-5 text-[13px] space-y-0.5">
+              <li>입력한 모든 값은 서버로 전송되지 않고, 지금 쓰는 <b>이 기기의 이 브라우저</b> 안에만 저장돼요.</li>
+              <li>링크를 보내 준 사람을 포함해 같은 링크를 여는 누구도 내 숫자를 볼 수 없어요. 각자 자기 브라우저에 따로 저장돼요.</li>
+              <li>그래서 다른 폰·PC·브라우저에서 열면 빈 화면이에요. 옮기려면 아래 [백업]을 쓰세요. 시크릿 창에서 쓰면 창을 닫을 때 사라져요.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h4 className="font-bold text-gray-900 mb-1.5">1. 처음 시작하기 (5분)</h4>
+            <ol className="list-decimal pl-5 text-[13px] space-y-1">
+              <li><b>[엑셀 상세 편집]</b> 탭에서 월급, 월급날(결산 기준일), 입금 은행을 입력해요.</li>
+              <li>표에서 저축·투자·지출 항목의 이름, 월 배분금액, 이체경로를 입력해요. 각 분류 소계 옆 [항목 추가]로 줄을 늘리고 휴지통으로 지워요.</li>
+              <li>파란색 <b>현재 시드머니</b> 열에 통장·계좌별로 이미 모아 둔 돈을 넣어요. 통장에 안 묶인 현금과 <b>보증금</b>은 저축 섹션 아래 줄에 넣어요.</li>
+              <li>적금은 만기일·상품유형·금리를, 투자는 기대수익률을 넣어요. 혜택(%)은 정부장려금형이면 장려금 비율, 매칭형이면 매칭 비율(원금 2배 = 100)이에요.</li>
+              <li>화면 맨 위 <b>2027 최종 목표</b>에 목표 금액을 넣어요. 기본값은 2억 원이에요.</li>
+            </ol>
+          </section>
+
+          <section>
+            <h4 className="font-bold text-gray-900 mb-1.5">2. 매달 월급날 루틴</h4>
+            <ol className="list-decimal pl-5 text-[13px] space-y-1">
+              <li><b>[핀테크 대시보드]</b> 체크리스트에서 이번 달을 고르고, 이체를 마친 항목을 눌러 완료 표시해요. 실행률이 올라가요.</li>
+              <li><b>[월별 결산]</b> 탭에서 그 달 줄에 월급날 기준 <b>실제 자산</b>(모든 통장·계좌 합계)을 입력해요. 진척률과 증감액이 자동 계산돼요.</li>
+              <li>돌발 지출이나 추가 수입이 있었다면 <b>증감 이슈</b>에 메모해요. 대시보드 차트에 '!' 표시로 나타나요.</li>
+              <li>그 달의 <b>행동 목표</b>를 적고 [미완료 / 완료 / 이월]로 관리해요. [이월]을 누르면 다음 달 맨 위로 자동으로 넘어가요.</li>
+              <li>증감액이 마이너스면 <b>[목표 재조정]</b>을 눌러 이후 목표를 현실에 맞게 다시 그릴 수 있어요. [목표 자산 자동값으로 복원]으로 되돌릴 수 있어요.</li>
+            </ol>
+          </section>
+
+          <section>
+            <h4 className="font-bold text-gray-900 mb-1.5">3. 화면별 기능</h4>
+            <ul className="list-disc pl-5 text-[13px] space-y-1">
+              <li><b>핀테크 대시보드</b>: 목표 달성률, 이번 달 실행률, 2027년 말 예상 자산, 목표 달성 예상 시점, 보유 시드머니, 미래 자산 차트(수익률 슬라이더), 적금 만기 수령액, 자동 진단, 목표 역산 시뮬레이터.</li>
+              <li><b>월별 결산 & 행동 트래커</b>: 2027년 1~12월 목표 대비 실제 자산 기록, 이슈 메모, 행동 목표 관리.</li>
+              <li><b>엑셀 상세 편집</b>: 모든 항목과 설정을 표에서 직접 수정. 분류별 소계, 시드머니 총합, 월급 대비 미배분 잔액(또는 초과액)이 자동 계산돼요.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h4 className="font-bold text-gray-900 mb-1.5">4. 백업과 기기 옮기기</h4>
+            <ul className="list-disc pl-5 text-[13px] space-y-1">
+              <li><b>[백업 저장]</b>을 누르면 내 데이터가 JSON 텍스트로 보여요. 다운로드가 안 되는 화면에서는 [클립보드에 복사]를 눌러 메모 앱이나 '나에게 보내기'에 붙여 두세요.</li>
+              <li>새 기기에서는 <b>[불러오기]</b>를 눌러 파일을 고르거나 복사해 둔 텍스트를 붙여 넣으면 그대로 복원돼요.</li>
+              <li>한 달에 한 번, 결산을 마친 뒤 백업해 두는 걸 추천해요.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h4 className="font-bold text-gray-900 mb-1.5">5. 계산 기준 한눈에</h4>
+            <ul className="list-disc pl-5 text-[13px] space-y-1">
+              <li>시뮬레이션은 2026년 12월에서 출발하고, 현재 총 자산 = 시드머니 총합 + 체크 완료한 납입액이에요.</li>
+              <li>적금은 단리(일반 상품은 이자소득세 15.4% 차감), 투자는 기대수익률 월복리, 현금·만기 수령액은 예치 금리로 굴려요. 보증금은 이자 없이 그대로예요.</li>
+              <li>모든 수치는 추정치예요. 실제 금리·세금·상품 조건은 가입한 금융사 약관을 확인하세요.</li>
+            </ul>
+          </section>
+        </div>
+        <button onClick={() => setHelpOpen(false)} className="mt-5 w-full h-11 rounded-xl bg-[#3182F6] hover:bg-[#1B64DA] text-white font-semibold text-[14px]">확인</button>
+      </Modal>
+
+      <Modal open={seedOpen} onClose={() => setSeedOpen(false)} title="현재 시드머니 입력·수정" wide>
+        <p className="text-[13px] text-gray-600 mb-4">각 통장·계좌에 지금까지 모아 둔 금액(기초 누적액)을 입력하세요. 입력 즉시 현재 총 자산, 만기 수령액, 달성률, 차트 시작점에 반영되고 자동 저장됩니다.</p>
+        <div className="space-y-4">
+          {['saving', 'invest'].map((cat) => (
+            <div key={cat}>
+              <div className={`text-[12px] font-semibold mb-1.5 ${CATS[cat].text}`}>{CATS[cat].label}</div>
+              <div className="space-y-1.5">
+                {seedItems.filter((i) => i.category === cat).map((it) => (
+                  <label key={it.id} className="flex items-center gap-3 px-3 h-12 rounded-xl bg-gray-50 border border-gray-100 focus-within:ring-2 focus-within:ring-blue-300">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[14px] font-semibold truncate">{it.name || '이름 없음'}</div>
+                      <div className="text-[11px] text-gray-500 truncate">{it.route || '계좌 미입력'}{it.maturity ? ` · 만기 ${formatDate(it.maturity)}` : ''}</div>
+                    </div>
+                    <MoneyInput value={it.seed} onChange={(v) => updateItem(it.id, 'seed', v)} className="w-36 bg-transparent text-right outline-none text-[15px] font-bold tabular-nums" />
+                    <span className="text-[13px] text-gray-500">원</span>
+                  </label>
+                ))}
+                {seedItems.filter((i) => i.category === cat).length === 0 && <div className="text-[12px] text-gray-400 px-1">항목이 없어요. 상세 편집 뷰에서 추가해 주세요.</div>}
+              </div>
+            </div>
+          ))}
+          <div>
+            <div className="text-[12px] font-semibold mb-1.5 text-amber-600">현금·비상금·보증금</div>
+            <label className="flex items-center gap-3 px-3 h-12 rounded-xl bg-amber-50/60 border border-amber-100 focus-within:ring-2 focus-within:ring-blue-300">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-semibold">기존 보유 현금/비상금</div>
+                <div className="text-[11px] text-gray-500">특정 통장에 묶이지 않은 돈</div>
+              </div>
+              <MoneyInput value={data.cashSeed} onChange={(v) => patch({ cashSeed: v })} className="w-36 bg-transparent text-right outline-none text-[15px] font-bold tabular-nums" />
+              <span className="text-[13px] text-gray-500">원</span>
+            </label>
+            <label className="flex items-center gap-3 px-3 h-12 mt-1.5 rounded-xl bg-gray-50 border border-gray-200 focus-within:ring-2 focus-within:ring-blue-300">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-semibold">보증금</div>
+                <div className="text-[11px] text-gray-500">월세·전세 보증금 (이자 없이 고정 자산으로 계산)</div>
+              </div>
+              <MoneyInput value={data.depositSeed} onChange={(v) => patch({ depositSeed: v })} className="w-36 bg-transparent text-right outline-none text-[15px] font-bold tabular-nums" />
+              <span className="text-[13px] text-gray-500">원</span>
+            </label>
+          </div>
+        </div>
+        <div className="mt-5 flex items-center justify-between rounded-2xl bg-[#191F28] text-white px-4 py-3">
+          <span className="text-[13px] text-gray-300">현재 시드머니 총합</span>
+          <span className="text-[18px] font-extrabold tabular-nums">{won(seedTotal)}</span>
+        </div>
+        <button onClick={() => setSeedOpen(false)} className="mt-3 w-full h-11 rounded-xl bg-[#3182F6] hover:bg-[#1B64DA] text-white font-semibold text-[14px]">완료</button>
+      </Modal>
+
+      <Modal open={exportOpen} onClose={() => setExportOpen(false)} title="JSON 백업" wide>
+        <p className="text-[13px] text-gray-600 mb-3">백업 파일 다운로드를 시작했어요. 다운로드가 되지 않는 환경이라면 아래 내용을 복사해 .json 파일로 저장하세요.</p>
+        <textarea readOnly value={JSON.stringify(data, null, 2)} className="w-full h-56 p-3 rounded-xl bg-gray-50 border border-gray-100 font-mono text-[12px] outline-none" onFocus={(e) => e.target.select()} />
+        <button onClick={copyExport} className="mt-3 w-full h-11 rounded-xl bg-[#3182F6] hover:bg-[#1B64DA] text-white font-semibold text-[14px] inline-flex items-center justify-center gap-1.5">
+          <Copy size={15} /> 클립보드에 복사
+        </button>
+      </Modal>
+
+      <Modal open={importOpen} onClose={() => setImportOpen(false)} title="JSON 불러오기" wide>
+        <p className="text-[13px] text-gray-600 mb-3">백업한 .json 파일을 선택하거나 내용을 붙여 넣으세요. 현재 데이터는 불러온 내용으로 바뀝니다.</p>
+        <input ref={fileRef} type="file" accept="application/json,.json" onChange={onFile} className="hidden" />
+        <button onClick={() => fileRef.current && fileRef.current.click()} className="w-full h-11 rounded-xl bg-gray-100 hover:bg-gray-200 font-semibold text-[14px] inline-flex items-center justify-center gap-1.5 mb-3">
+          <Upload size={15} /> 파일 선택
+        </button>
+        <textarea value={importText} onChange={(e) => setImportText(e.target.value)} placeholder='{"version":1, "items":[...]}' className="w-full h-40 p-3 rounded-xl bg-gray-50 border border-gray-100 font-mono text-[12px] outline-none focus:ring-2 focus:ring-blue-300" />
+        {importError && <div className="text-[13px] text-rose-500 mt-2">{importError}</div>}
+        <button onClick={() => applyImport(importText)} disabled={!importText.trim()} className="mt-3 w-full h-11 rounded-xl bg-[#3182F6] hover:bg-[#1B64DA] disabled:bg-gray-200 disabled:text-gray-400 text-white font-semibold text-[14px]">
+          붙여 넣은 내용 불러오기
+        </button>
+      </Modal>
+
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-gray-900 text-white text-[13px] px-4 py-3 rounded-2xl shadow-lg max-w-[90vw]">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<FinanceDashboard2027 />);
+}
+</script>
+</body>
+</html>
