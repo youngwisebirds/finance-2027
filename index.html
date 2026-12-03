@@ -218,7 +218,8 @@ const emptyState = () => ({
   cashSeed: 0, // 특정 통장에 묶이지 않은 기존 보유 현금/비상금
   depositSeed: 0, // 임대 보증금 (이자 없이 고정 자산으로 계산)
   irpSeed: 0, // IRP(개인형 퇴직연금) 현재 적립금
-  irpRate: 3, // IRP 연 기대수익률(%), 월복리
+  irpRate: 3, // IRP 연 기대수익률(%), 월복리 ('수익률 반영' 모드에서만 사용)
+  calcMode: 'principal', // 'principal' 원금 기준(기본) | 'returns' 수익률 반영(참고)
   reinvestRate: 2.5,
   catTargets: { saving: 30, invest: 30, expense: 40 },
   items: [
@@ -252,6 +253,7 @@ const normalizeState = (raw) => {
     depositSeed: toNum(raw.depositSeed),
     irpSeed: toNum(raw.irpSeed),
     irpRate: raw.irpRate === undefined ? base.irpRate : toNum(raw.irpRate),
+    calcMode: raw.calcMode === 'returns' ? 'returns' : 'principal',
     payDay: clampPayDay(raw.payDay === undefined ? DEFAULT_PAYDAY : raw.payDay),
     tracker: normalizeTracker(raw.tracker),
     catTargets: { ...base.catTargets, ...(raw.catTargets || {}) },
@@ -291,8 +293,11 @@ function savingPayout(item, M) {
 }
 
 // 월별 자산 시뮬레이션 (index 0 = 2026-12 납입 직후)
-function simulate(state, months) {
-  const rr = ((toNum(state.reinvestRate) / 100) * (1 - TAX)) / 12;
+// mode 'principal'(기본): 매달 넣는 원금만 누적. 적금은 만기 달에 이자·매칭금·장려금을 한 번에 반영
+// mode 'returns'(참고용): 적금 이자 누적, 투자·IRP·예치금 기대수익률 복리까지 반영
+function simulate(state, months, mode = 'principal') {
+  const grow = mode === 'returns';
+  const rr = grow ? ((toNum(state.reinvestRate) / 100) * (1 - TAX)) / 12 : 0;
   const bonus = toNum(state.bonus);
   const items = state.items.filter((i) => i.category !== 'expense');
   const bal = {};
@@ -300,7 +305,7 @@ function simulate(state, months) {
   let pool = toNum(state.cashSeed); // 기존 보유 현금/비상금은 예치 금리로 운용
   const deposit = toNum(state.depositSeed); // 보증금은 변동 없는 고정 자산
   let irp = toNum(state.irpSeed); // IRP는 기대수익률로 월복리 (투자 평가금에 포함)
-  const irpR = toNum(state.irpRate) / 100 / 12;
+  const irpR = grow ? toNum(state.irpRate) / 100 / 12 : 0;
   const out = [];
   for (let m = 0; m < months; m++) {
     pool *= 1 + rr;
@@ -313,7 +318,7 @@ function simulate(state, months) {
       const r = toNum(it.rate) / 100;
       const seed = toNum(it.seed);
       if (it.category === 'invest') {
-        bal[it.id] = bal[it.id] * (1 + r / 12) + a;
+        bal[it.id] = bal[it.id] * (1 + (grow ? r / 12 : 0)) + a;
         invest += bal[it.id];
         return;
       }
@@ -322,13 +327,14 @@ function simulate(state, months) {
         if (m < M) {
           const principal = seed + a * (m + 1);
           const ig = (seed * r * m) / 12 + ((a * r) / 12) * (m * (m + 1)) / 2;
-          saving += principal + ig * (1 - (isTaxFree(it) ? 0 : TAX));
+          // 원금 기준: 통장에 보이는 원금만. 이자는 만기 달 수령액에 한 번에 포함
+          saving += principal + (grow ? ig * (1 - (isTaxFree(it) ? 0 : TAX)) : 0);
         } else {
           if (m === M) pool += savingPayout(it, M).total;
           pool += a; // 만기 후 월 납입액은 예치(CMA)로 전환
         }
       } else {
-        const rt = (r * (1 - (isTaxFree(it) ? 0 : TAX))) / 12;
+        const rt = grow ? (r * (1 - (isTaxFree(it) ? 0 : TAX))) / 12 : 0;
         bal[it.id] = bal[it.id] * (1 + rt) + a;
         saving += bal[it.id];
       }
@@ -461,6 +467,11 @@ const ChartTooltip = ({ active, payload, label, goal }) => {
           )}
         </div>
       )}
+      {row.events && row.events.length > 0 && row.events.map((ev) => (
+        <div key={ev.name} className="mt-2 rounded-xl bg-blue-50 text-blue-800 px-2.5 py-1.5 max-w-[240px]">
+          <span className="font-semibold">{ev.name} 만기</span> · 이자·매칭금 +{won(ev.bonus)} 반영
+        </div>
+      ))}
       {row.memo && (
         <div className="mt-2 rounded-xl bg-violet-50 text-violet-800 px-2.5 py-1.5 flex items-start gap-1.5 max-w-[240px]">
           <MessageSquare size={13} className="mt-0.5 shrink-0" />
@@ -774,7 +785,24 @@ function FinanceDashboard2027() {
   const cashSeed = toNum(data.cashSeed);
   const depositSeed = toNum(data.depositSeed);
   const irpSeed = toNum(data.irpSeed);
-  const sim = useMemo(() => simulate(data, SEARCH_MONTHS), [data]);
+  // 기본은 원금 기준. '수익률 반영(참고)'은 대시보드 차트·예측에만 쓰고, 트래커 목표는 항상 원금 기준
+  const calcMode = data.calcMode === 'returns' ? 'returns' : 'principal';
+  const simPrincipal = useMemo(() => simulate(data, SEARCH_MONTHS, 'principal'), [data]);
+  const simReturns = useMemo(() => simulate(data, SEARCH_MONTHS, 'returns'), [data]);
+  const sim = calcMode === 'returns' ? simReturns : simPrincipal;
+
+  // 만기 달 이벤트: { 'YYYY-MM': [{ name, bonus(이자+매칭금+장려금), total }] }
+  const maturityByKey = useMemo(() => {
+    const map = {};
+    data.items.filter(hasActiveMaturity).forEach((it) => {
+      const M = maturityIdx(it);
+      const p = savingPayout(it, M);
+      const key = idxToKey(M);
+      if (!map[key]) map[key] = [];
+      map[key].push({ name: it.name || '적금', bonus: p.total - p.principal, total: p.total });
+    });
+    return map;
+  }, [data.items]);
 
   /* ---------------------- 월별 결산 트래커 파생값 ---------------------- */
   const tracker = data.tracker || {};
@@ -783,7 +811,7 @@ function FinanceDashboard2027() {
       TRACK_MONTHS.map((key) => {
         const r = tracker[key] || {};
         const idx = keyToIdx(key);
-        const autoTarget = sim[idx] ? sim[idx].total : 0;
+        const autoTarget = simPrincipal[idx] ? simPrincipal[idx].total : 0; // 목표는 항상 원금 기준
         const target = r.target === null || r.target === undefined ? autoTarget : toNum(r.target);
         const actual = r.actual === null || r.actual === undefined ? null : toNum(r.actual);
         const diff = actual === null ? null : actual - target;
@@ -800,9 +828,10 @@ function FinanceDashboard2027() {
           memo: r.memo || '',
           rebased: !!r.rebased,
           tasks: Array.isArray(r.tasks) ? r.tasks : [],
+          events: maturityByKey[key] || [], // 이 달 만기되는 적금 (목표에 이자·매칭금 일괄 반영)
         };
       }),
-    [tracker, sim],
+    [tracker, simPrincipal, maturityByKey],
   );
   const trackByKey = useMemo(() => {
     const map = {};
@@ -823,11 +852,12 @@ function FinanceDashboard2027() {
     };
     return [start, ...sim.slice(0, CHART_END_IDX + 1)].map((p) => {
       const r = p.idx >= 0 ? trackByKey[idxToKey(p.idx)] : null;
+      const events = p.idx >= 0 ? maturityByKey[idxToKey(p.idx)] || [] : [];
       return r
-        ? { ...p, plan: Math.round(r.target), actual: r.actual, memo: r.memo }
-        : { ...p, plan: null, actual: null, memo: '' };
+        ? { ...p, plan: Math.round(r.target), actual: r.actual, memo: r.memo, events }
+        : { ...p, plan: null, actual: null, memo: '', events };
     });
-  }, [sim, totals, cashSeed, depositSeed, irpSeed, trackByKey]);
+  }, [sim, totals, cashSeed, depositSeed, irpSeed, trackByKey, maturityByKey]);
 
   const itemById = useMemo(() => {
     const map = {};
@@ -913,7 +943,7 @@ function FinanceDashboard2027() {
     const projected = sim[goalIdx].total;
     const gap = goal - projected;
     const n = goalIdx + 1;
-    const i = ((toNum(data.reinvestRate) / 100) * (1 - TAX)) / 12;
+    const i = calcMode === 'returns' ? ((toNum(data.reinvestRate) / 100) * (1 - TAX)) / 12 : 0;
     const factor = i > 0 ? ((1 + i) ** n - 1) / i : n;
     const monthlyNeed = gap > 0 ? Math.ceil(gap / factor / 10000) * 10000 : 0;
     const surplusMonthly = gap < 0 ? Math.floor(-gap / factor / 10000) * 10000 : 0;
@@ -929,7 +959,7 @@ function FinanceDashboard2027() {
       newSaveInvestPct: pctOfSalary(monthTarget + monthlyNeed),
       possibleByExpense: newExpense >= 0,
     };
-  }, [sim, goalIdx, goalIdxValid, goal, data.reinvestRate, totals.expense.amount, monthTarget, salary]);
+  }, [sim, goalIdx, goalIdxValid, goal, data.reinvestRate, calcMode, totals.expense.amount, monthTarget, salary]);
 
   // 인사이트
   const insights = useMemo(() => {
@@ -956,7 +986,7 @@ function FinanceDashboard2027() {
         tone: 'info',
         icon: PiggyBank,
         title: `${next.item.name} 만기(20${idxShort(next.M)}) 시 목돈 ${man(next.payout.total)}이 유입됩니다`,
-        body: `원금 ${man(next.payout.principal)}에 ${extraLabel}이 더해져요. 만기 후에는 연 ${pct1(data.reinvestRate)} 예치로 굴리는 것으로 계산했어요.`,
+        body: `원금 ${man(next.payout.principal)}에 ${extraLabel}이 더해져요. ${calcMode === 'returns' ? `만기 후에는 연 ${pct1(data.reinvestRate)} 예치로 굴리는 것으로 계산했어요.` : '만기 전까지는 원금만 잡고, 만기 달에 이 금액이 목표 자산에 한 번에 반영돼요.'}`,
       });
     } else {
       const isa = data.items.filter((i) => i.category === 'invest').sort((a, b) => toNum(b.amount) - toNum(a.amount))[0];
@@ -982,7 +1012,7 @@ function FinanceDashboard2027() {
       });
     }
     return list.slice(0, 3);
-  }, [salary, saveInvestPct, expensePct, totals, data.catTargets, data.items, data.reinvestRate, maturityList, remaining, execRate]);
+  }, [salary, saveInvestPct, expensePct, totals, data.catTargets, data.items, data.reinvestRate, calcMode, maturityList, remaining, execRate]);
 
   const investSliders = data.items.filter((i) => i.category === 'invest' && (toNum(i.amount) > 0 || toNum(i.seed) > 0));
   const final2030 = chartData[chartData.length - 1];
@@ -1081,7 +1111,7 @@ function FinanceDashboard2027() {
               <Card className="p-5">
                 <div className="flex items-center gap-2 text-[13px] text-gray-500 mb-3">
                   <span className="w-7 h-7 rounded-xl bg-amber-50 flex items-center justify-center"><TrendingUp size={15} className="text-amber-600" /></span>
-                  2027년 12월 예상 총 자산
+                  2027년 12월 예상 총 자산{calcMode === 'principal' ? ' (원금 기준)' : ' (수익률 반영)'}
                 </div>
                 <div className="text-[28px] font-extrabold tracking-tight tabular-nums">{man(end2027.total)}</div>
                 <div className="text-[13px] text-gray-500 mb-3 tabular-nums">{won(end2027.total)}</div>
@@ -1161,10 +1191,23 @@ function FinanceDashboard2027() {
                 <SectionTitle
                   icon={TrendingUp}
                   title={final2030 && goal > 0 && final2030.total >= goal ? `2030년 1월 예상 자산 ${man(final2030.total)}, 목표의 ${pct1((final2030.total / goal) * 100)}` : `2030년 1월 예상 자산 ${man(final2030 ? final2030.total : 0)}`}
-                  sub="미래 자산 성장 시뮬레이션 · 2026.12 ~ 2030.01 월별 누적"
+                  sub={calcMode === 'returns' ? '참고용: 이자·기대수익률까지 반영한 예측 · 2026.12 ~ 2030.01' : '원금 기준: 매달 넣는 저축·투자 원금만 누적, 적금 이자·매칭금은 만기 달에 반영'}
+                  right={(
+                    <div className="flex bg-gray-100 rounded-xl p-1">
+                      {[['principal', '원금 기준'], ['returns', '수익률 반영(참고)']].map(([k, label]) => (
+                        <button
+                          key={k}
+                          onClick={() => patch({ calcMode: k })}
+                          className={`h-8 px-3 rounded-lg text-[12px] font-semibold whitespace-nowrap transition ${calcMode === k ? 'bg-white shadow-sm text-gray-900' : 'text-gray-500 hover:text-gray-800'}`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 />
 
-                {investSliders.length > 0 && (
+                {calcMode === 'returns' && investSliders.length > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 bg-gray-50 rounded-2xl p-4 mb-4">
                     {investSliders.map((it) => (
                       <div key={it.id}>
@@ -1261,7 +1304,10 @@ function FinanceDashboard2027() {
                   </div>
                 )}
                 <p className="text-[12px] text-gray-400 mt-2">
-                  '현재'는 보유 시드머니 {man(seedTotal)}에서 출발합니다. 적금은 단리(세후, 정부장려금형·매칭형 비과세), 투자는 월복리 세전 기준. 현금·비상금, 만기 수령액, 만기 후 납입액은 연 {pct1(data.reinvestRate)} 예치로 굴리고, 보증금은 고정 금액으로 포함합니다.
+                  '현재'는 보유 시드머니 {man(seedTotal)}에서 출발합니다.{' '}
+                  {calcMode === 'returns'
+                    ? `참고용 예측: 적금은 단리(세후, 정부장려금형·매칭형 비과세), 투자·IRP는 기대수익률 월복리(세전), 현금·만기 수령액은 연 ${pct1(data.reinvestRate)} 예치로 굴립니다. 월별 결산 목표는 이 모드와 상관없이 원금 기준이에요.`
+                    : '수익률은 넣지 않고 매달 넣는 원금만 쌓아요. 적금은 통장에 보이는 원금만 잡다가 만기 달에 이자·매칭금·장려금을 한 번에 더합니다. 보증금·현금·IRP는 현재 금액 그대로예요.'}
                   {toNum(data.bonus) > 0 && ` 보너스 ${man(data.bonus)}은 매년 12월 비상금 예치로 반영.`}
                 </p>
               </Card>
@@ -1656,7 +1702,7 @@ function FinanceDashboard2027() {
                               <MoneyInput value={r.target} onChange={(v) => patchMonth(r.key, { target: v })} className={`${cellCls} text-right tabular-nums font-semibold`} />
                               <div className="text-[11px] px-2 mt-0.5 flex flex-col items-end whitespace-nowrap">
                                 {r.isAuto ? (
-                                  <span className="text-gray-400">시뮬레이션 자동값</span>
+                                  <span className="text-gray-400">원금 기준 자동값</span>
                                 ) : (
                                   <>
                                     <span className="text-violet-600 font-semibold">수정·재조정됨</span>
@@ -1688,6 +1734,12 @@ function FinanceDashboard2027() {
                               )}
                             </td>
                             <td className="px-1 py-2 min-w-[200px]">
+                              {r.events.map((ev) => (
+                                <div key={ev.name} className="mx-1 mb-1.5 rounded-lg bg-blue-50 text-blue-800 px-2 py-1.5 text-[12px] leading-snug">
+                                  <span className="font-bold">{ev.name} 만기</span> · 이자·매칭금 등 <span className="font-bold tabular-nums">+{won(ev.bonus)}</span> 목표에 추가 반영
+                                  <div className="text-blue-600/80">만기 수령액 {won(ev.total)}</div>
+                                </div>
+                              ))}
                               <textarea
                                 value={r.memo}
                                 onChange={(e) => patchMonth(r.key, { memo: e.target.value })}
@@ -1741,7 +1793,7 @@ function FinanceDashboard2027() {
                     </table>
                   </div>
                   <div className="px-5 sm:px-6 py-4 border-t border-gray-100 text-[12px] text-gray-500 space-y-1">
-                    <p>· 목표 자산은 시뮬레이션 예측치(해당 월 납입 후 기준)가 자동으로 들어가며, 직접 고치면 '수정됨'으로 표시돼요.</p>
+                    <p>· 목표 자산은 <b>원금 기준</b>이에요: 시드머니 + 그 달까지 넣은 저축·투자 원금(수익률 미포함). 적금은 만기 달에만 이자·매칭금·장려금을 더하고 그 줄에 자동 안내가 붙어요. 직접 고치면 '수정됨'으로 표시돼요.</p>
                     <p>· 행동 목표를 [이월]로 바꾸면 다음 달 목록 맨 위에 "[이월] 항목명"이 자동으로 추가되고, 다시 바꾸면 손대지 않은 복제본은 지워져요.</p>
                     <p>· [목표 재조정]은 그 달 부족액만큼 이후 달 목표를 일괄 낮춰, 실제 자산에서 계획한 월 적립 속도로 다시 출발하는 곡선을 만들어요.</p>
                   </div>
@@ -1974,6 +2026,7 @@ function FinanceDashboard2027() {
               <SectionTitle icon={Info} title="계산 방식 안내" />
               <ul className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 text-[13px] text-gray-600 list-disc pl-5">
                 <li>시뮬레이션 기준은 2026년 12월(첫 납입 월)이며, 만기 월 직전까지 매월 납입한다고 가정합니다.</li>
+                <li><b>기본(원금 기준)</b>: 매달 넣는 원금만 누적하고 적금 이자·매칭금·장려금은 만기 달에 한 번에 반영합니다. 월별 결산 목표 자산은 항상 이 기준입니다. 아래 금리·수익률 규칙은 [수익률 반영(참고)] 모드와 만기 수령액 계산에 쓰입니다.</li>
                 <li>적금 이자는 적금 단리(납입 회차별 남은 기간)로 계산하고 일반 상품은 이자소득세 15.4%를 차감합니다.</li>
                 <li>정부장려금형: 이자 비과세 + 납입 원금 × 혜택(%) 저축장려금. 일반적금 환산 금리를 함께 표시합니다.</li>
                 <li>매칭형: 이자 비과세 + 납입 원금 × 혜택(%) 매칭금 (기본 100% = 원금 2배).</li>
@@ -2092,7 +2145,8 @@ function FinanceDashboard2027() {
             <h4 className="font-bold text-gray-900 mb-1.5">5. 계산 기준 한눈에</h4>
             <ul className="list-disc pl-5 text-[13px] space-y-1">
               <li>시뮬레이션은 2026년 12월에서 출발하고, 현재 총 자산 = 시드머니 총합 + 체크 완료한 납입액이에요.</li>
-              <li>적금은 단리(일반 상품은 이자소득세 15.4% 차감), 투자는 기대수익률 월복리, 현금·만기 수령액은 예치 금리로 굴려요. 보증금은 이자 없이 그대로예요.</li>
+              <li><b>기본은 원금 기준</b>이에요. 매달 넣는 저축·투자 원금만 쌓고, 적금은 통장에 보이는 원금만 잡다가 <b>만기 달에 이자·매칭금·장려금을 한 번에</b> 더해요. 그 달 결산 줄에 "OO 만기 +금액 반영" 안내가 자동으로 붙어요.</li>
+              <li>월별 결산의 목표 자산도 항상 원금 기준이라, 투자 수익률을 맞추지 못해도 목표에 뒤처지지 않아요. 대시보드 차트에서 [수익률 반영(참고)]을 누르면 기대수익률을 넣은 예측도 볼 수 있어요.</li>
               <li>모든 수치는 추정치예요. 실제 금리·세금·상품 조건은 가입한 금융사 약관을 확인하세요.</li>
             </ul>
           </section>
