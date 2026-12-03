@@ -74,8 +74,10 @@ const IRP_COLOR = '#15AABF';
 const ACTUAL_COLOR = '#7048E8'; // 실제 기록 자산 (실선)
 const PLAN_COLOR = '#4E5968'; // 계획 목표 자산 (점선)
 
-// 월별 결산 트래커: 2027-01 ~ 2027-12, 매월 월급날(기본 25일, 사용자 설정) 기준
-const TRACK_MONTHS = Array.from({ length: 12 }, (_, i) => `2027-${String(i + 1).padStart(2, '0')}`);
+// 월별 결산 트래커: 2026-12 ~ 2027-12 (13개월), 매월 월급날(기본 25일, 사용자 설정) 기준
+const TRACK_MONTHS = ['2026-12', ...Array.from({ length: 12 }, (_, i) => `2027-${String(i + 1).padStart(2, '0')}`)];
+// 2026년 12월과 2027년 12월이 구분되도록 첫 달만 연도 표기
+const trackMonthLabel = (key) => (key.startsWith('2026') ? `'26년 ${Number(key.slice(5))}월` : `${Number(key.slice(5))}월`);
 const nextTrackMonth = (key) => {
   const i = TRACK_MONTHS.indexOf(key);
   return i >= 0 && i < TRACK_MONTHS.length - 1 ? TRACK_MONTHS[i + 1] : null;
@@ -655,7 +657,7 @@ function FinanceDashboard2027() {
     });
     if (status === 'carry') {
       const nk = nextTrackMonth(key);
-      setTimeout(() => setToast(nk ? `${Number(nk.slice(5))}월 행동 목표 맨 위로 이월했어요.` : '12월 항목은 다음 해 계획으로 넘겨 주세요.'), 0);
+      setTimeout(() => setToast(nk ? `${trackMonthLabel(nk)} 행동 목표 맨 위로 이월했어요.` : '2027년 12월 항목은 다음 해 계획으로 넘겨 주세요.'), 0);
     }
     return carried;
   };
@@ -675,7 +677,7 @@ function FinanceDashboard2027() {
       t[key] = { target: null, actual: null, memo: '', tasks: [], ...(t[key] || {}), rebased: true };
       return { ...d, tracker: t };
     });
-    setToast(`${Number(key.slice(5))}월 실제 자산 기준으로 이후 목표를 ${won(Math.abs(offset))} ${offset < 0 ? '낮춰' : '높여'} 재조정했어요.`);
+    setToast(`${trackMonthLabel(key)} 실제 자산 기준으로 이후 목표를 ${won(Math.abs(offset))} ${offset < 0 ? '낮춰' : '높여'} 재조정했어요.`);
   };
 
   const resetTargets = () =>
@@ -1252,7 +1254,7 @@ function FinanceDashboard2027() {
                         title="월별 결산 탭에서 보기"
                       >
                         <span className="w-4 h-4 rounded-full text-white text-[10px] font-extrabold flex items-center justify-center shrink-0" style={{ background: ACTUAL_COLOR }}>!</span>
-                        <span className="font-semibold shrink-0">{Number(r.key.slice(5))}월</span>
+                        <span className="font-semibold shrink-0">{trackMonthLabel(r.key)}</span>
                         <span className="truncate">{r.memo}</span>
                       </button>
                     ))}
@@ -1555,7 +1557,7 @@ function FinanceDashboard2027() {
                       <>
                         <div className="flex items-baseline gap-2">
                           <span className="text-[28px] font-extrabold tracking-tight tabular-nums">{pct1(latest.rate)}</span>
-                          <span className={`text-[12px] font-bold px-2 py-0.5 rounded-lg ${rateBadge(latest.rate)}`}>{Number(latest.key.slice(5))}월</span>
+                          <span className={`text-[12px] font-bold px-2 py-0.5 rounded-lg ${rateBadge(latest.rate)}`}>{trackMonthLabel(latest.key)}</span>
                         </div>
                         <div className={`text-[13px] tabular-nums ${latest.diff >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>
                           목표 대비 {latest.diff >= 0 ? '+' : '-'}{won(Math.abs(latest.diff))}
@@ -1570,8 +1572,8 @@ function FinanceDashboard2027() {
                   </Card>
                   <Card className="p-5">
                     <div className="text-[13px] text-gray-500 mb-3">결산 기록 현황</div>
-                    <div className="text-[28px] font-extrabold tracking-tight tabular-nums">{recorded.length} / 12개월</div>
-                    <div className="mt-2"><ProgressBar value={(recorded.length / 12) * 100} color={ACTUAL_COLOR} /></div>
+                    <div className="text-[28px] font-extrabold tracking-tight tabular-nums">{recorded.length} / {TRACK_MONTHS.length}개월</div>
+                    <div className="mt-2"><ProgressBar value={(recorded.length / TRACK_MONTHS.length) * 100} color={ACTUAL_COLOR} /></div>
                   </Card>
                   <Card className="p-5">
                     <div className="text-[13px] text-gray-500 mb-3">행동 목표 완료율</div>
@@ -1614,10 +1616,10 @@ function FinanceDashboard2027() {
                       </div>
                     )}
                   />
-                  <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-12 gap-2">
+                  <div className="grid grid-cols-4 sm:grid-cols-7 lg:grid-cols-[repeat(13,minmax(0,1fr))] gap-2">
                     {trackRows.map((r) => (
                       <div key={r.key} className={`rounded-2xl p-2.5 text-center ${rateBadge(r.rate)} ${r.key === nowKey ? 'ring-2 ring-[#3182F6]' : ''}`}>
-                        <div className="text-[12px] font-semibold opacity-80">{Number(r.key.slice(5))}월</div>
+                        <div className="text-[12px] font-semibold opacity-80 whitespace-nowrap">{trackMonthLabel(r.key)}</div>
                         <div className="text-[15px] font-extrabold tabular-nums">{r.rate === null ? '-' : `${Math.round(r.rate)}%`}</div>
                         <div className="text-[11px] h-4">{r.memo ? '메모' : r.rebased ? '재조정' : ''}</div>
                       </div>
@@ -1646,7 +1648,7 @@ function FinanceDashboard2027() {
                         {trackRows.map((r) => (
                           <tr key={r.key} className={`border-b border-gray-100 align-top ${r.key === nowKey ? 'bg-blue-50/30' : ''}`}>
                             <td className="pl-5 pr-2 py-3 whitespace-nowrap">
-                              <div className="font-bold text-[14px]">{Number(r.key.slice(5))}월 결산</div>
+                              <div className="font-bold text-[14px]">{trackMonthLabel(r.key)} 결산</div>
                               <div className="text-[12px] text-gray-500 tabular-nums">{payDayLabel(r.key, payDay)}</div>
                               {r.rebased && <span className="inline-block mt-1 text-[11px] font-semibold text-violet-700 bg-violet-50 rounded-md px-1.5 py-0.5">재조정 기준월</span>}
                             </td>
@@ -2072,7 +2074,7 @@ function FinanceDashboard2027() {
             <h4 className="font-bold text-gray-900 mb-1.5">3. 화면별 기능</h4>
             <ul className="list-disc pl-5 text-[13px] space-y-1">
               <li><b>핀테크 대시보드</b>: 목표 달성률, 이번 달 실행률, 2027년 말 예상 자산, 목표 달성 예상 시점, 보유 시드머니, 미래 자산 차트(수익률 슬라이더), 적금 만기 수령액, 자동 진단, 목표 역산 시뮬레이터.</li>
-              <li><b>월별 결산 & 행동 트래커</b>: 2027년 1~12월 목표 대비 실제 자산 기록, 이슈 메모, 행동 목표 관리.</li>
+              <li><b>월별 결산 & 행동 트래커</b>: 2026년 12월 ~ 2027년 12월(13개월) 목표 대비 실제 자산 기록, 이슈 메모, 행동 목표 관리.</li>
               <li><b>엑셀 상세 편집</b>: 모든 항목과 설정을 표에서 직접 수정. 분류별 소계, 시드머니 총합, 월급 대비 미배분 잔액(또는 초과액)이 자동 계산돼요.</li>
             </ul>
           </section>
