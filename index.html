@@ -70,6 +70,7 @@ const CATS = {
 const CAT_ORDER = ['saving', 'invest', 'expense'];
 const POOL_COLOR = '#F59F00';
 const DEPOSIT_COLOR = '#8B95A1';
+const IRP_COLOR = '#15AABF';
 const ACTUAL_COLOR = '#7048E8'; // 실제 기록 자산 (실선)
 const PLAN_COLOR = '#4E5968'; // 계획 목표 자산 (점선)
 
@@ -214,6 +215,8 @@ const emptyState = () => ({
   bonus: 0,
   cashSeed: 0, // 특정 통장에 묶이지 않은 기존 보유 현금/비상금
   depositSeed: 0, // 임대 보증금 (이자 없이 고정 자산으로 계산)
+  irpSeed: 0, // IRP(개인형 퇴직연금) 현재 적립금
+  irpRate: 3, // IRP 연 기대수익률(%), 월복리
   reinvestRate: 2.5,
   catTargets: { saving: 30, invest: 30, expense: 40 },
   items: [
@@ -245,6 +248,8 @@ const normalizeState = (raw) => {
     ...raw,
     cashSeed: toNum(raw.cashSeed),
     depositSeed: toNum(raw.depositSeed),
+    irpSeed: toNum(raw.irpSeed),
+    irpRate: raw.irpRate === undefined ? base.irpRate : toNum(raw.irpRate),
     payDay: clampPayDay(raw.payDay === undefined ? DEFAULT_PAYDAY : raw.payDay),
     tracker: normalizeTracker(raw.tracker),
     catTargets: { ...base.catTargets, ...(raw.catTargets || {}) },
@@ -292,9 +297,12 @@ function simulate(state, months) {
   items.forEach((i) => { bal[i.id] = toNum(i.seed); });
   let pool = toNum(state.cashSeed); // 기존 보유 현금/비상금은 예치 금리로 운용
   const deposit = toNum(state.depositSeed); // 보증금은 변동 없는 고정 자산
+  let irp = toNum(state.irpSeed); // IRP는 기대수익률로 월복리 (투자 평가금에 포함)
+  const irpR = toNum(state.irpRate) / 100 / 12;
   const out = [];
   for (let m = 0; m < months; m++) {
     pool *= 1 + rr;
+    irp *= 1 + irpR;
     if (bonus > 0 && idxToKey(m).endsWith('-12')) pool += bonus;
     let saving = 0;
     let invest = 0;
@@ -323,6 +331,7 @@ function simulate(state, months) {
         saving += bal[it.id];
       }
     });
+    invest += irp;
     out.push({
       idx: m,
       label: idxShort(m),
@@ -762,6 +771,7 @@ function FinanceDashboard2027() {
 
   const cashSeed = toNum(data.cashSeed);
   const depositSeed = toNum(data.depositSeed);
+  const irpSeed = toNum(data.irpSeed);
   const sim = useMemo(() => simulate(data, SEARCH_MONTHS), [data]);
 
   /* ---------------------- 월별 결산 트래커 파생값 ---------------------- */
@@ -805,9 +815,9 @@ function FinanceDashboard2027() {
       idx: -1,
       label: '현재',
       saving: Math.round(totals.saving.seed),
-      invest: Math.round(totals.invest.seed),
+      invest: Math.round(totals.invest.seed + irpSeed),
       pool: Math.round(cashSeed + depositSeed),
-      total: Math.round(totals.saving.seed + totals.invest.seed + cashSeed + depositSeed),
+      total: Math.round(totals.saving.seed + totals.invest.seed + irpSeed + cashSeed + depositSeed),
     };
     return [start, ...sim.slice(0, CHART_END_IDX + 1)].map((p) => {
       const r = p.idx >= 0 ? trackByKey[idxToKey(p.idx)] : null;
@@ -815,7 +825,7 @@ function FinanceDashboard2027() {
         ? { ...p, plan: Math.round(r.target), actual: r.actual, memo: r.memo }
         : { ...p, plan: null, actual: null, memo: '' };
     });
-  }, [sim, totals, cashSeed, depositSeed, trackByKey]);
+  }, [sim, totals, cashSeed, depositSeed, irpSeed, trackByKey]);
 
   const itemById = useMemo(() => {
     const map = {};
@@ -841,8 +851,19 @@ function FinanceDashboard2027() {
     return res;
   }, [data.checks, itemById]);
 
-  const seedTotal = totals.saving.seed + totals.invest.seed + cashSeed + depositSeed;
+  const seedTotal = totals.saving.seed + totals.invest.seed + irpSeed + cashSeed + depositSeed;
   const seedItems = data.items.filter((i) => i.category !== 'expense');
+  // 시드머니 분류: 적금(만기형) / 청약·CMA·예치(만기 없음) / 투자 / IRP / 현금 / 보증금
+  const seedTermSavings = data.items.filter((i) => hasActiveMaturity(i)).reduce((s, i) => s + toNum(i.seed), 0);
+  const seedOpenSavings = totals.saving.seed - seedTermSavings;
+  const seedGroups = [
+    { key: 'term', label: '적금(만기형)', value: seedTermSavings, color: CATS.saving.color },
+    { key: 'open', label: '청약·CMA·예치', value: seedOpenSavings, color: '#90C2FF' },
+    { key: 'invest', label: '투자 계좌', value: totals.invest.seed, color: CATS.invest.color },
+    { key: 'irp', label: 'IRP', value: irpSeed, color: IRP_COLOR },
+    { key: 'cash', label: '현금·비상금', value: cashSeed, color: POOL_COLOR },
+    { key: 'deposit', label: '보증금', value: depositSeed, color: DEPOSIT_COLOR },
+  ];
   const checkedTotal = Object.values(checkedByItem).reduce((s, v) => s + v.toItem + v.toPool, 0);
   const currentAsset = seedTotal + checkedTotal;
   const goalRate = goal > 0 ? (currentAsset / goal) * 100 : 0;
@@ -1107,15 +1128,18 @@ function FinanceDashboard2027() {
                 </button>
                 <div className="flex-1 min-w-[260px]">
                   <div className="flex h-3 rounded-full overflow-hidden gap-[2px] bg-gray-100">
-                    {seedTotal > 0 && [['saving', totals.saving.seed, CATS.saving.color], ['invest', totals.invest.seed, CATS.invest.color], ['cash', cashSeed, POOL_COLOR], ['deposit', depositSeed, DEPOSIT_COLOR]].map(([k, v, c]) => (
-                      <div key={k} style={{ width: `${(v / seedTotal) * 100}%`, background: c }} />
+                    {seedTotal > 0 && seedGroups.filter((g) => g.value > 0).map((g) => (
+                      <div key={g.key} style={{ width: `${(g.value / seedTotal) * 100}%`, background: g.color }} title={`${g.label} ${won(g.value)}`} />
                     ))}
                   </div>
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[12px] text-gray-600">
-                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: CATS.saving.color }} />저축 통장 {won(totals.saving.seed)}</span>
-                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: CATS.invest.color }} />투자 계좌 {won(totals.invest.seed)}</span>
-                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: POOL_COLOR }} />현금·비상금 {won(cashSeed)}</span>
-                    <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: DEPOSIT_COLOR }} />보증금 {won(depositSeed)}</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1 mt-2 text-[12px] text-gray-600">
+                    {seedGroups.map((g) => (
+                      <span key={g.key} className="flex items-center gap-1.5 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: g.color }} />
+                        <span className="truncate">{g.label}</span>
+                        <span className="tabular-nums text-gray-900 font-medium whitespace-nowrap">{won(g.value)}</span>
+                      </span>
+                    ))}
                   </div>
                 </div>
                 <button onClick={() => setSeedOpen(true)} className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#3182F6] hover:bg-[#1B64DA] text-white text-[13px] font-semibold shrink-0">
@@ -1741,6 +1765,17 @@ function FinanceDashboard2027() {
                   </select>
                 </label>
                 <label className="block">
+                  <span className="text-[12px] font-semibold" style={{ color: IRP_COLOR }}>IRP 적립금 시드머니</span>
+                  <div className="flex items-center h-11 px-3 rounded-xl bg-cyan-50 border border-cyan-100 focus-within:ring-2 focus-within:ring-blue-300">
+                    <MoneyInput value={data.irpSeed} onChange={(v) => patch({ irpSeed: v })} className="flex-1 bg-transparent outline-none text-[15px] font-bold tabular-nums" />
+                    <span className="text-[13px] text-gray-500">원</span>
+                  </div>
+                </label>
+                <label className="block">
+                  <span className="text-[12px] text-gray-500">IRP 연 기대수익률 (%)</span>
+                  <NumberInput value={data.irpRate} onChange={(v) => patch({ irpRate: v })} min="-100" className="w-full h-11 px-3 rounded-xl bg-gray-50 border border-gray-100 outline-none text-[15px] font-bold focus:ring-2 focus:ring-blue-300" />
+                </label>
+                <label className="block">
                   <span className="text-[12px] text-[#3182F6] font-semibold">보증금 시드머니 (월세·전세)</span>
                   <div className="flex items-center h-11 px-3 rounded-xl bg-blue-50 border border-blue-100 focus-within:ring-2 focus-within:ring-blue-300">
                     <MoneyInput value={data.depositSeed} onChange={(v) => patch({ depositSeed: v })} className="flex-1 bg-transparent outline-none text-[15px] font-bold tabular-nums" />
@@ -1868,6 +1903,20 @@ function FinanceDashboard2027() {
                               <td colSpan={10} className="px-3 py-1 text-[12px] text-gray-500">돌려받을 보증금. 이자 없이 금액 그대로 자산에 포함해요.</td>
                             </tr>
                           )}
+                          {cat === 'invest' && (
+                            <tr className="border-b border-gray-50 bg-cyan-50/40">
+                              <td className="pl-6 pr-1 py-1 font-semibold" style={{ color: IRP_COLOR }}>IRP</td>
+                              <td className="px-3 py-1 font-semibold whitespace-nowrap">IRP (개인형 퇴직연금)</td>
+                              <td className="px-1 py-1 bg-blue-50/50">
+                                <MoneyInput value={data.irpSeed} onChange={(v) => patch({ irpSeed: v })} placeholder="0 (입력)" className={`${cellCls} text-right tabular-nums font-semibold text-[#1B64DA]`} />
+                              </td>
+                              <td colSpan={6} className="px-3 py-1 text-[12px] text-gray-500">현재 적립금을 넣어요. 매달 추가 납입한다면 투자 항목으로 따로 추가하세요.</td>
+                              <td className="px-1 py-1">
+                                <NumberInput value={data.irpRate} onChange={(v) => patch({ irpRate: v })} min="-100" className={`${cellCls} text-right tabular-nums`} />
+                              </td>
+                              <td colSpan={3} className="px-3 py-1 text-[12px] text-gray-400">연 기대수익률</td>
+                            </tr>
+                          )}
                           <tr className={`${CATS[cat].soft} border-b border-gray-100`}>
                             <td className="pl-5 pr-2 py-2.5 font-bold whitespace-nowrap" colSpan={2}>
                               <div className="flex items-center gap-3">
@@ -1878,7 +1927,7 @@ function FinanceDashboard2027() {
                               </div>
                             </td>
                             <td className="px-3 py-2.5 text-right font-bold tabular-nums whitespace-nowrap text-[#1B64DA]">
-                              {cat === 'expense' ? '-' : won(totals[cat].seed + (cat === 'saving' ? cashSeed + depositSeed : 0))}
+                              {cat === 'expense' ? '-' : won(totals[cat].seed + (cat === 'saving' ? cashSeed + depositSeed : 0) + (cat === 'invest' ? irpSeed : 0))}
                             </td>
                             <td className="px-3 py-2.5 text-right font-bold tabular-nums whitespace-nowrap">{won(totals[cat].amount)}</td>
                             <td className="px-1 py-1">
@@ -1888,7 +1937,7 @@ function FinanceDashboard2027() {
                               <div className="text-[11px] text-gray-500 text-right pr-1">항목합 {pct1(totals[cat].weight)}</div>
                             </td>
                             <td className={`px-2 py-2.5 text-right font-bold tabular-nums whitespace-nowrap ${pctOfSalary(totals[cat].amount) > toNum(data.catTargets[cat]) && cat === 'expense' ? 'text-rose-500' : ''}`}>{pct1(pctOfSalary(totals[cat].amount))}</td>
-                            <td colSpan={7} className="px-3 py-2.5 text-[12px] text-gray-500">{cat === 'saving' && cashSeed + depositSeed > 0 ? `시드머니 소계에 현금/비상금 ${won(cashSeed)}, 보증금 ${won(depositSeed)} 포함` : ''}</td>
+                            <td colSpan={7} className="px-3 py-2.5 text-[12px] text-gray-500">{cat === 'saving' && cashSeed + depositSeed > 0 ? `시드머니 소계에 현금/비상금 ${won(cashSeed)}, 보증금 ${won(depositSeed)} 포함` : cat === 'invest' && irpSeed > 0 ? `시드머니 소계에 IRP ${won(irpSeed)} 포함` : ''}</td>
                           </tr>
                         </React.Fragment>
                       );
@@ -1899,7 +1948,7 @@ function FinanceDashboard2027() {
                       <td className="px-3 py-3 text-right font-bold tabular-nums whitespace-nowrap">{won(allocated)}</td>
                       <td className="px-3 py-3 text-right tabular-nums">{pct1(CAT_ORDER.reduce((s, c) => s + toNum(data.catTargets[c]), 0))}</td>
                       <td className="px-2 py-3 text-right font-bold tabular-nums">{pct1(pctOfSalary(allocated))}</td>
-                      <td colSpan={7} className="px-3 py-3 text-gray-300 text-[12px]">현재 시드머니 총합 = 저축·투자 항목별 기초 누적액 + 기존 보유 현금/비상금 + 보증금</td>
+                      <td colSpan={7} className="px-3 py-3 text-gray-300 text-[12px]">현재 시드머니 총합 = 저축·투자 항목별 기초 누적액 + IRP + 기존 보유 현금/비상금 + 보증금</td>
                     </tr>
                     <tr className={remaining < 0 ? 'bg-rose-50' : 'bg-emerald-50'}>
                       <td className="pl-5 pr-2 py-3 font-bold" colSpan={2}>{remaining < 0 ? '월급 대비 초과액' : '월급 대비 미배분 잔액'}</td>
@@ -1930,6 +1979,7 @@ function FinanceDashboard2027() {
                 <li>만기 수령액과 만기 이후 월 납입액, 기존 보유 현금/비상금은 설정한 예치 금리로 굴립니다.</li>
                 <li>현재 총 자산 = 현재 시드머니 총합(항목별 기초 누적액 + 현금/비상금 + 보증금) + 체크리스트에서 완료한 납입액입니다.</li>
                 <li>보증금은 이자 없이 금액 그대로 모든 시점의 자산에 포함됩니다.</li>
+                <li>IRP 적립금은 설정한 연 기대수익률로 월복리 계산해 차트의 투자 평가금에 포함됩니다. 55세 전 인출이 제한되는 자산이라는 점을 감안하세요.</li>
                 <li>만기 원금 = 현재 시드머니 + 만기까지 남은 개월 수 × 월 납입액. 매칭금·장려금·이자도 이 원금 기준으로 계산합니다.</li>
               </ul>
             </Card>
@@ -2001,7 +2051,7 @@ function FinanceDashboard2027() {
             <ol className="list-decimal pl-5 text-[13px] space-y-1">
               <li><b>[엑셀 상세 편집]</b> 탭에서 월급, 월급날(결산 기준일), 입금 은행을 입력해요.</li>
               <li>표에서 저축·투자·지출 항목의 이름, 월 배분금액, 이체경로를 입력해요. 각 분류 소계 옆 [항목 추가]로 줄을 늘리고 휴지통으로 지워요.</li>
-              <li>파란색 <b>현재 시드머니</b> 열에 통장·계좌별로 이미 모아 둔 돈을 넣어요. 통장에 안 묶인 현금과 <b>보증금</b>은 저축 섹션 아래 줄에 넣어요.</li>
+              <li>파란색 <b>현재 시드머니</b> 열에 통장·계좌별로 이미 모아 둔 돈을 넣어요. 통장에 안 묶인 현금과 <b>보증금</b>은 저축 섹션 아래 줄에, <b>IRP</b>는 투자 섹션 아래 줄에 넣어요(대시보드 [시드머니 입력·수정]에서도 가능).</li>
               <li>적금은 만기일·상품유형·금리를, 투자는 기대수익률을 넣어요. 혜택(%)은 정부장려금형이면 장려금 비율, 매칭형이면 매칭 비율(원금 2배 = 100)이에요.</li>
               <li>화면 맨 위 <b>2027 최종 목표</b>에 목표 금액을 넣어요. 기본값은 2억 원이에요.</li>
             </ol>
@@ -2051,11 +2101,18 @@ function FinanceDashboard2027() {
       <Modal open={seedOpen} onClose={() => setSeedOpen(false)} title="현재 시드머니 입력·수정" wide>
         <p className="text-[13px] text-gray-600 mb-4">각 통장·계좌에 지금까지 모아 둔 금액(기초 누적액)을 입력하세요. 입력 즉시 현재 총 자산, 만기 수령액, 달성률, 차트 시작점에 반영되고 자동 저장됩니다.</p>
         <div className="space-y-4">
-          {['saving', 'invest'].map((cat) => (
-            <div key={cat}>
-              <div className={`text-[12px] font-semibold mb-1.5 ${CATS[cat].text}`}>{CATS[cat].label}</div>
+          {[
+            { key: 'term', label: '저축 · 적금(만기형)', text: CATS.saving.text, filter: (i) => i.category === 'saving' && hasActiveMaturity(i) },
+            { key: 'open', label: '저축 · 청약·CMA·예치 (만기 없음)', text: CATS.saving.text, filter: (i) => i.category === 'saving' && !hasActiveMaturity(i) },
+            { key: 'invest', label: '투자 계좌', text: CATS.invest.text, filter: (i) => i.category === 'invest' },
+          ].map((grp) => (
+            <div key={grp.key}>
+              <div className={`text-[12px] font-semibold mb-1.5 flex justify-between ${grp.text}`}>
+                <span>{grp.label}</span>
+                <span className="tabular-nums">{won(seedItems.filter(grp.filter).reduce((s, i) => s + toNum(i.seed), 0))}</span>
+              </div>
               <div className="space-y-1.5">
-                {seedItems.filter((i) => i.category === cat).map((it) => (
+                {seedItems.filter(grp.filter).map((it) => (
                   <label key={it.id} className="flex items-center gap-3 px-3 h-12 rounded-xl bg-gray-50 border border-gray-100 focus-within:ring-2 focus-within:ring-blue-300">
                     <div className="min-w-0 flex-1">
                       <div className="text-[14px] font-semibold truncate">{it.name || '이름 없음'}</div>
@@ -2065,10 +2122,26 @@ function FinanceDashboard2027() {
                     <span className="text-[13px] text-gray-500">원</span>
                   </label>
                 ))}
-                {seedItems.filter((i) => i.category === cat).length === 0 && <div className="text-[12px] text-gray-400 px-1">항목이 없어요. 상세 편집 뷰에서 추가해 주세요.</div>}
+                {seedItems.filter(grp.filter).length === 0 && <div className="text-[12px] text-gray-400 px-1">해당 항목이 없어요. 상세 편집 뷰에서 추가해 주세요.</div>}
               </div>
             </div>
           ))}
+          <div>
+            <div className="text-[12px] font-semibold mb-1.5" style={{ color: IRP_COLOR }}>IRP (개인형 퇴직연금)</div>
+            <div className="flex items-center gap-3 px-3 min-h-12 py-2 rounded-xl bg-cyan-50/60 border border-cyan-100 flex-wrap">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-semibold">IRP 적립금</div>
+                <div className="text-[11px] text-gray-500">55세 전 인출 제한 · 기대수익률로 월복리 계산</div>
+              </div>
+              <label className="flex items-center gap-1 text-[12px] text-gray-500">
+                연
+                <NumberInput value={data.irpRate} onChange={(v) => patch({ irpRate: v })} min="-100" className="w-14 bg-white rounded-lg border border-gray-200 px-1.5 py-1 text-right text-[13px] font-semibold outline-none focus:ring-2 focus:ring-blue-300" />
+                %
+              </label>
+              <MoneyInput value={data.irpSeed} onChange={(v) => patch({ irpSeed: v })} className="w-36 bg-transparent text-right outline-none text-[15px] font-bold tabular-nums focus:ring-2 focus:ring-blue-300 rounded-lg" />
+              <span className="text-[13px] text-gray-500">원</span>
+            </div>
+          </div>
           <div>
             <div className="text-[12px] font-semibold mb-1.5 text-amber-600">현금·비상금·보증금</div>
             <label className="flex items-center gap-3 px-3 h-12 rounded-xl bg-amber-50/60 border border-amber-100 focus-within:ring-2 focus-within:ring-blue-300">
